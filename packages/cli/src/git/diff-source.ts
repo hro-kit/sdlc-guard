@@ -9,8 +9,26 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-/** Well-known Git SHA-1 empty tree object hash */
-const GIT_EMPTY_TREE_HASH = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+/** Well-known Git empty tree object hashes (SHA-1 and SHA-256) */
+const GIT_EMPTY_TREE_SHA1 = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const GIT_EMPTY_TREE_SHA256 =
+  '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321';
+
+async function getEmptyTreeHash(cwd: string): Promise<string> {
+  try {
+    const { stdout } = await runGitReadOnly(
+      cwd,
+      ['rev-parse', '--show-object-format'],
+      64 * 1024
+    );
+    if (stdout.trim() === 'sha256') {
+      return GIT_EMPTY_TREE_SHA256;
+    }
+  } catch {
+    // Fall back to SHA-1 on older git versions without --show-object-format
+  }
+  return GIT_EMPTY_TREE_SHA1;
+}
 
 const AUTO_BASE_CANDIDATES: readonly string[] = [
   'origin/main',
@@ -103,7 +121,7 @@ async function detectBaseRef(cwd: string): Promise<{
     }
   }
 
-  return { base: GIT_EMPTY_TREE_HASH, useTwoDotOnly: true };
+  return { base: await getEmptyTreeHash(cwd), useTwoDotOnly: true };
 }
 
 function isMaxBufferError(err: unknown): boolean {
@@ -266,6 +284,8 @@ export async function resolveDiffSource(
   let useTwoDotOnly = false;
   if (source.base !== undefined) {
     base = source.base;
+    useTwoDotOnly =
+      base === GIT_EMPTY_TREE_SHA1 || base === GIT_EMPTY_TREE_SHA256;
   } else {
     const detected = await detectBaseRef(source.cwd);
     base = detected.base;

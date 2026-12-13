@@ -18,6 +18,7 @@
     "build": "pnpm --filter @hro-kit/schemas build && pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "pnpm --filter @hro-kit/schemas build && pnpm -r typecheck",
+    "verify": "node packages/cli/dist/cli.js",
     "staff": "node packages/staff-orchestrator/dist/cli.js"
   },
   "engines": {
