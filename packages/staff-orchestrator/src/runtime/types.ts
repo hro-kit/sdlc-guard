@@ -1,0 +1,156 @@
+import type { RoleConfig, StaffConfig, StaffRole } from '@hro-kit/schemas';
+
+export interface RoleInvocationRequest {
+  runId: string;
+  role: StaffRole;
+  roleConfig: RoleConfig;
+  workspaceRoot: string;
+  systemPrompt: string;
+  userPrompt: string;
+  schemaRelativePath: string;
+  jsonSchema: Record<string, unknown>;
+}
+
+export interface RoleInvocationResult {
+  rawOutput: string;
+  parsedJson: unknown;
+  modelUsed: string;
+  durationMs: number;
+  stderr: string;
+}
+
+export interface AgentRuntime {
+  readonly mode: StaffConfig['auth']['mode'];
+  invokeRole(request: RoleInvocationRequest): Promise<RoleInvocationResult>;
+  listAvailableModels(workspaceRoot: string): Promise<string>;
+}
+
+/**
+ * Extracts a JSON object from CLI/LLM output, handling:
+ * 1. Direct JSON object
+ * 2. Wrapper envelopes from `agy --output-format json` (e.g. { result, response, output, text })
+ * 3. Markdown fenced ```json ... ``` blocks
+ */
+export function extractStructuredJson(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('Agent produced empty output; expected structured JSON.');
+  }
+
+  const direct = tryParseJson(trimmed);
+  if (direct !== undefined) {
+    return unwrapEnvelope(direct);
+  }
+
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  if (fenceMatch?.[1]) {
+    const fenced = tryParseJson(fenceMatch[1].trim());
+    if (fenced !== undefined) {
+      return unwrapEnvelope(fenced);
+    }
+  }
+
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    const sliced = tryParseJson(trimmed.slice(firstBrace, lastBrace + 1));
+    if (sliced !== undefined) {
+      return unwrapEnvelope(sliced);
+    }
+  }
+
+  throw new Error(
+    `Could not parse structured JSON from agent output. Preview:\n${trimmed.slice(0, 600)}`
+  );
+}
+
+function tryParseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function unwrapEnvelope(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return value;
+  }
+  const obj = value as Record<string, unknown>;
+
+  if (obj.status === 'ERROR' && typeof obj.error === 'string' && obj.error.trim().length > 0) {
+    throw new Error(`Antigravity CLI returned an error: ${obj.error}`);
+  }
+
+  // `agy --output-format json --json-schema ...` wraps the schema-validated object
+  // under `structured_output` alongside 7+ metadata keys (conversation_id, status,
+  // response, duration_seconds, num_turns, json_schema, usage, etc.).
+  if ('structured_output' in obj && obj.structured_output !== undefined && obj.structured_output !== null) {
+    const inner = obj.structured_output;
+    if (typeof inner === 'string') {
+      const parsedInner = parseJsonOrFenced(inner);
+      if (parsedInner !== undefined) {
+        return parsedInner;
+      }
+    } else if (typeof inner === 'object') {
+      return inner;
+    }
+  }
+
+  const looksLikeCliEnvelope =
+    'conversation_id' in obj ||
+    'status' in obj ||
+    'usage' in obj ||
+    'duration_seconds' in obj ||
+    Object.keys(obj).length <= 10;
+
+  if (looksLikeCliEnvelope) {
+    for (const key of ['result', 'response', 'output', 'text', 'content']) {
+      if (key in obj) {
+        const inner = obj[key];
+        if (typeof inner === 'string') {
+          const parsedInner = parseJsonOrFenced(inner);
+          if (parsedInner !== undefined) {
+            return parsedInner;
+          }
+        } else if (inner && typeof inner === 'object') {
+          return inner;
+        }
+      }
+    }
+
+    if (Array.isArray(obj.denied_actions) && obj.denied_actions.length > 0) {
+      throw new Error(
+        `Agent turn stopped because headless mode denied tool action(s): ${JSON.stringify(obj.denied_actions)}`
+      );
+    }
+  }
+
+  return value;
+}
+
+function parseJsonOrFenced(text: string): unknown {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+
+  const direct = tryParseJson(trimmed);
+  if (direct !== undefined) {
+    return direct;
+  }
+
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  if (fenceMatch?.[1]) {
+    const parsedFence = tryParseJson(fenceMatch[1].trim());
+    if (parsedFence !== undefined) {
+      return parsedFence;
+    }
+  }
+
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return tryParseJson(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+
+  return undefined;
+}

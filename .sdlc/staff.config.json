@@ -1,0 +1,62 @@
+{
+  "version": "1",
+  "projectName": "sdlc-guard",
+  "sandbox": {
+    "provider": "sbx",
+    "sandboxName": "sdlc-staff-workspace",
+    "sbxKit": "docker.io/sbx/antigravity-kit:latest",
+    "networkPolicy": "balanced",
+    "dockerImage": "sdlc-staff-agent:local",
+    "strictReadOnlyGuard": true
+  },
+  "auth": {
+    "mode": "antigravity-oauth",
+    "apiProvider": "gemini",
+    "apiBaseUrl": "",
+    "apiKeyEnvVar": "GEMINI_API_KEY",
+    "sbxSecretName": "google"
+  },
+  "roles": {
+    "product-manager": {
+      "enabled": true,
+      "model": "gemini-4-neon-high",
+      "reasoningEffort": "high",
+      "executionMode": "plan",
+      "canMutateWorkspace": false,
+      "maxTurns": 15,
+      "timeoutSeconds": 1800
+    },
+    "architect": {
+      "enabled": true,
+      "model": "gemini-4-neon-xhigh",
+      "reasoningEffort": "xhigh",
+      "executionMode": "plan",
+      "canMutateWorkspace": false,
+      "maxTurns": 20,
+      "timeoutSeconds": 2400
+    },
+    "planner": {
+      "enabled": true,
+      "model": "gemini-4-neon-high",
+      "reasoningEffort": "high",
+      "executionMode": "plan",
+      "canMutateWorkspace": false,
+      "maxTurns": 15,
+      "timeoutSeconds": 1800
+    },
+    "executor": {
+      "enabled": true,
+      "model": "gemini-4-carbon-medium",
+      "reasoningEffort": "medium",
+      "executionMode": "accept-edits",
+      "canMutateWorkspace": true,
+      "maxTurns": 40,
+      "timeoutSeconds": 0
+    }
+  },
+  "governance": {
+    "requireHumanApprovalBeforeEachStage": true,
+    "requireHumanApprovalBeforeStart": true,
+    "requireHumanSignoffAfterExecution": true
+  }
+}

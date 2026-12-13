@@ -1,0 +1,18 @@
+packages:
+  - 'packages/*'
+
+# Supply-chain security hardening:
+# 1. Block all dependency lifecycle build scripts (preinstall/install/postinstall)
+allowBuilds: {}
+strictDepBuilds: true
+
+# 2. Require dependencies to be published for at least 7 days (10080 minutes)
+#    before they can be installed or upgraded
+minimumReleaseAge: 10080
+
+# 3. Never allow caret (^) or tilde (~) version ranges; enforce strict pinned versions
+saveExact: true
+savePrefix: ''
+
+# 4. Block exotic transitive subdependencies (git URLs, remote tarballs)
+blockExoticSubdeps: true

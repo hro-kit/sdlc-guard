@@ -1,0 +1,36 @@
+{
+  "name": "@hro-kit/staff-orchestrator",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Sandboxed multi-role AI SDLC staff orchestrator (PM -> Architect -> Planner -> Executor) with human approval gates",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hro-kit/sdlc-guard.git",
+    "directory": "packages/staff-orchestrator"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "bin": {
+    "sdlc-staff": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test dist/**/*.test.js"
+  },
+  "dependencies": {
+    "@hro-kit/schemas": "workspace:0.1.0",
+    "zod": "3.25.76"
+  }
+}

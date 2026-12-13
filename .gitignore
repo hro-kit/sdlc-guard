@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.sdlc/runs/
+.sdlc/tmp/
+.DS_Store
+Thumbs.db

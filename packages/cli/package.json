@@ -1,0 +1,37 @@
+{
+  "name": "@hro-kit/cli",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Deterministic zero-LLM PR risk-scoring engine and VerificationPayload CLI (verify-cli)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hro-kit/sdlc-guard.git",
+    "directory": "packages/cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist"
+  ],
+  "bin": {
+    "verify-cli": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test dist/__tests__/*.test.js"
+  },
+  "dependencies": {
+    "@hro-kit/schemas": "workspace:0.1.0",
+    "typescript": "5.9.3",
+    "zod": "3.25.76"
+  }
+}
