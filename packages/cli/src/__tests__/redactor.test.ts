@@ -67,6 +67,9 @@ describe('Secret Redaction Patterns', () => {
   it('does not falsely flag benign TypeScript type annotations, Zod schemas, token counters, or process.env reads', () => {
     const safeCode = [
       'export interface AuthInput { authToken: string; password: AuthPassword; }',
+      'const NON_SECRET_VALUE_KEYWORDS: ReadonlySet<string> = new Set();',
+      'const secretMap: Record<string, unknown> = {};',
+      '// Avoid matching TypeScript type annotations like `authToken: AuthTokenType`',
       'const secret = process.env.JWT_SECRET;',
       'export const TokenUsageSchema = z.object({ promptTokens: z.number(), totalTokens: z.number() });',
       'const tokenUsage = extractEnvelopeTokenUsage(stdout);',

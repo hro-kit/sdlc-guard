@@ -204,7 +204,17 @@ describe('Deterministic Scorer, Deduplication & Gate Evaluator', () => {
       'high'
     );
 
-    // 3 high flags across >=2 categories escalates to critical
+    // Overlapping glob + structural rules on the same (filePath, category) must not double-count
+    assert.equal(
+      computeOverallRisk([
+        { ruleId: 'glob-infra-sandbox', category: 'infra-sandbox', severity: 'high', filePath: '.github/workflows/ci.yml', summary: 's1' },
+        { ruleId: 'struct-infra-config-change', category: 'infra-sandbox', severity: 'high', filePath: '.github/workflows/ci.yml', summary: 's2' },
+        { ruleId: 'glob-auth-security', category: 'auth-security', severity: 'high', filePath: 'src/security/redactor.ts', summary: 's3' },
+      ]),
+      'high'
+    );
+
+    // 3 distinct (filePath, category) high findings across >=2 categories escalates to critical
     assert.equal(
       computeOverallRisk([
         { ruleId: '1', category: 'db-migration', severity: 'high', filePath: 'a', summary: 's' },

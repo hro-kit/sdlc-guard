@@ -2,7 +2,10 @@
   "version": "1",
   "privacyMode": "default",
   "failOn": "critical",
-  "ignorePaths": [],
+  "ignorePaths": [
+    "packages/cli/src/__fixtures__/**",
+    "packages/cli/src/__tests__/**"
+  ],
   "customRules": [
     {
       "ruleId": "sdlc-guard-shared-schemas",
