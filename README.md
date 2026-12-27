@@ -1,0 +1,210 @@
+# SDLC Guard
+
+**Deterministic pull-request risk verification and a sandboxed, human-gated AI engineering staff.**
+
+SDLC Guard gives developers and engineering teams two complementary open-source tools built on shared TypeScript/Zod contracts:
+
+1. **`verify-cli` (`@hro-kit/cli`)** — A fast, zero-LLM static analysis and risk-scoring CLI that inspects git diffs locally or in CI, redacts secrets, enforces configurable risk thresholds, and emits structured verification payloads (`VerificationPayload`) and agent remediation feedback (`.verify-feedback.json`).
+2. **`sdlc-staff` (`@hro-kit/staff-orchestrator`)** — A multi-role AI SDLC orchestrator (`Product Manager → Architect → Planner → Executor`) where every agent runs inside an isolated Docker Sandbox (`sbx`) or hardened container, communicates through a persisted message bus, and requires explicit human approval before advancing between stages.
+
+---
+
+## Packages
+
+| Package | Binary | License | Description |
+| --- | --- | --- | --- |
+| [`@hro-kit/cli`](./packages/cli) | `verify-cli` | Apache-2.0 | Deterministic zero-LLM PR risk-scoring engine, AST/structural analyzers, secret redactor, and `VerificationPayload` CLI |
+| [`@hro-kit/staff-orchestrator`](./packages/staff-orchestrator) | `sdlc-staff` | Apache-2.0 | Isolated 4-agent SDLC workflow (`PM → Architect → Planner → Executor`) with human approval gates and audit logging |
+| [`@hro-kit/schemas`](./packages/schemas) | — | Apache-2.0 | Shared Zod schemas, JSON Schemas, and TypeScript types (`VerificationPayload`, `VerifyFeedback`, staff specs, audit events) |
+
+---
+
+## Prerequisites
+
+- **Node.js** `>= 20.0.0`
+- **pnpm** `>= 12.0.0` (configured with supply-chain hardening in `pnpm-workspace.yaml`: dependency build scripts blocked, 7-day minimum release age, strict exact versions)
+- **Git** (for diff analysis and repository metadata)
+- **Docker Sandboxes (`sbx`)** or **Docker Desktop** *(only required if running `sdlc-staff`)*
+
+---
+
+## Quick Start
+
+```bash
+git clone https://github.com/hro-kit/sdlc-guard.git
+cd sdlc-guard
+pnpm install
+pnpm build
+pnpm test
+```
+
+---
+
+## 1. PR Risk Verification (`verify-cli`)
+
+`verify-cli` evaluates git diffs deterministically with **zero LLM calls** and **no source code uploaded to external services**.
+
+### Common Commands
+
+Analyze the current branch against `main` and fail if risk is `high` or `critical`:
+
+```bash
+node packages/cli/dist/cli.js --base main --head HEAD --pretty --fail-on high
+```
+
+Run tests locally, write the verification payload to a file, and generate machine-readable feedback for coding agents:
+
+```bash
+node packages/cli/dist/cli.js \
+  --base main \
+  --test-cmd "pnpm test" \
+  --out verification-payload.json \
+  --feedback-out .verify-feedback.json \
+  --privacy-mode strict \
+  --pretty
+```
+
+Analyze a unified diff from a file or `stdin`:
+
+```bash
+node packages/cli/dist/cli.js --diff-file changes.patch --pretty
+git diff main...HEAD | node packages/cli/dist/cli.js --stdin --pretty
+```
+
+Print all available flags:
+
+```bash
+node packages/cli/dist/cli.js --help
+```
+
+### What `verify-cli` Detects
+
+- **Database migrations** — Destructive vs. additive SQL and Prisma schema changes
+- **Auth & security** — AST security-weakening patterns, auth/RBAC middleware changes, IAM policy wildcards
+- **Public API & contracts** — Breaking TypeScript exported symbol/signature changes, OpenAPI, GraphQL, and Protobuf edits
+- **Dependencies** — Package updates and supply-chain risks such as `postinstall` script escalations
+- **Infrastructure & CI** — Privileged Dockerfiles, workflow/CI config changes
+- **Blast radius & churn** — Multi-module changes, high-churn diffs, and large deletion ratios (with lockfiles ignored by default)
+- **Secret protection** — Flags committed `.env`/key files and redacts tokens, JWTs, PEM keys, and database URIs in snippets and test tails (`--privacy-mode default | strict`)
+
+### Policy Configuration (`.verify.config.json`)
+
+`verify-cli` automatically discovers `.verify.config.json`, `verify.config.json`, or `.sdlc/verify.config.json` (or pass `--config <path>`):
+
+```json
+{
+  "version": "1",
+  "privacyMode": "default",
+  "failOn": "high",
+  "ignorePaths": ["docs/**", "**/*.md"],
+  "customRules": [
+    {
+      "ruleId": "payments-core",
+      "glob": "src/payments/**",
+      "category": "public-api",
+      "severity": "high",
+      "summary": "Changes to core payments module require security review."
+    }
+  ]
+}
+```
+
+### Exit Codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Verification passed |
+| `1` | Policy risk threshold (`--fail-on`) or test gate failed |
+| `2` | CLI usage or policy configuration validation error |
+| `3` | Runtime, git, or filesystem I/O error |
+
+### Programmatic API
+
+Embed the deterministic verification pipeline directly in Node.js / TypeScript tooling or GitHub Actions:
+
+```ts
+import { runVerificationPipeline } from '@hro-kit/cli';
+
+const result = await runVerificationPipeline({
+  diffSource: { kind: 'git-range', cwd: process.cwd(), base: 'main', head: 'HEAD' },
+  privacyMode: 'strict',
+  failOn: 'high',
+  generateFeedback: true,
+});
+
+console.log(result.payload.overallRisk, result.gatePassed);
+```
+
+---
+
+## 2. Sandboxed Multi-Agent SDLC Staff (`sdlc-staff`)
+
+`sdlc-staff` orchestrates four specialized agents inside an isolated sandbox with mandatory human approval gates between every stage:
+
+1. **Product Manager** *(read-only)* → Produces `ProductSpec` with numbered acceptance criteria
+2. **Architect** *(read-only)* → Produces `ArchitectureSpec` with module boundaries, contracts, and ADRs
+3. **Planner** *(read-only)* → Produces an ordered, task-level `ExecutionPlan`
+4. **Executor** *(sandbox write + test)* → Implements the plan, runs verification commands, and outputs `ExecutionReport`, `VerificationPayload`, and `.verify-feedback.json`
+
+Read-only roles are enforced both by execution mode and by a workspace mutation guard; every handoff, approval, revision, and bounce is recorded under `.sdlc/runs/<run-id>/`.
+
+### Basic Workflow
+
+```bash
+# 1. Check sandbox health and configured role models/timeouts
+pnpm staff doctor
+
+# 2. Authenticate once inside the isolated sandbox (shared across all 4 roles)
+pnpm staff auth
+
+# 3. Inspect available models
+pnpm staff models
+
+# 4. Start a gated 4-agent run
+pnpm staff start --goal "Add rate limiting to the API gateway"
+
+# 5. Resume a paused or interrupted run from its current stage
+pnpm staff resume <run-id>
+
+# 6. Inspect run status, message bus, and audit log
+pnpm staff status [run-id]
+```
+
+### Timeout Configuration
+
+Role timeouts are configurable in `.sdlc/staff.config.json` (`timeoutSeconds: 0` disables the timeout and waits until completion—recommended for long coding runs), via environment variables (`SDLC_STAFF_TIMEOUT_SECONDS`, `SDLC_EXECUTOR_TIMEOUT_SECONDS`), or per command:
+
+```bash
+pnpm staff start --goal "..." --executor-timeout unlimited
+pnpm staff resume <run-id> --timeout 3600 --executor-timeout 0
+```
+
+See [docs/staff-setup.md](./docs/staff-setup.md) for full Docker Sandbox (`sbx`) installation, Docker fallback, and authentication setup (single Google OAuth or enterprise API gateway).
+
+---
+
+## Development
+
+```bash
+pnpm build      # Build all workspace packages
+pnpm typecheck  # Type-check all workspace packages
+pnpm test       # Run test suites across all packages
+```
+
+### Repository Layout
+
+```text
+packages/
+  schemas/             Shared Zod & JSON schemas (@hro-kit/schemas)
+  cli/                 Deterministic PR verification engine & verify-cli (@hro-kit/cli)
+  staff-orchestrator/  Sandboxed 4-agent SDLC orchestrator & sdlc-staff (@hro-kit/staff-orchestrator)
+docker/                Hardened container definition for Docker fallback mode
+docs/                  Setup and operational guides
+.sdlc/                 Local staff configuration and run artifacts
+```
+
+---
+
+## License
+
+Licensed under the [Apache License 2.0](./LICENSE).

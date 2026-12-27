@@ -1,0 +1,32 @@
+{
+  "name": "@hro-kit/schemas",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Shared Zod schemas and TypeScript contracts for SDLC Guard",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hro-kit/sdlc-guard.git",
+    "directory": "packages/schemas"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test dist/**/*.test.js"
+  },
+  "dependencies": {
+    "zod": "3.25.76"
+  }
+}

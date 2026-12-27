@@ -1,0 +1,22 @@
+{
+  "version": "1",
+  "privacyMode": "default",
+  "failOn": "critical",
+  "ignorePaths": [],
+  "customRules": [
+    {
+      "ruleId": "sdlc-guard-shared-schemas",
+      "glob": "packages/schemas/src/**",
+      "category": "public-api",
+      "severity": "high",
+      "summary": "Shared @hro-kit/schemas contracts modified; verify backwards compatibility across CLI and orchestrator."
+    },
+    {
+      "ruleId": "sdlc-guard-supply-chain-policy",
+      "glob": "pnpm-workspace.yaml",
+      "category": "dependency",
+      "severity": "high",
+      "summary": "pnpm supply-chain policy (allowBuilds, minimumReleaseAge, saveExact) modified; requires maintainer review."
+    }
+  ]
+}

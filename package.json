@@ -1,0 +1,33 @@
+{
+  "name": "sdlc-guard",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "SDLC Guard: deterministic PR risk verification CLI and open SDLC Software Factory backbone",
+  "type": "module",
+  "packageManager": "pnpm@12.28.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hro-kit/sdlc-guard.git"
+  },
+  "homepage": "https://github.com/hro-kit/sdlc-guard#readme",
+  "bugs": {
+    "url": "https://github.com/hro-kit/sdlc-guard/issues"
+  },
+  "scripts": {
+    "build": "pnpm --filter @hro-kit/schemas build && pnpm --filter @hro-kit/cli build && pnpm --filter @hro-kit/staff-orchestrator build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm --filter @hro-kit/schemas build && pnpm --filter @hro-kit/cli build && pnpm -r typecheck",
+    "verify": "node packages/cli/dist/cli.js",
+    "staff": "node packages/staff-orchestrator/dist/cli.js",
+    "eval": "node packages/staff-orchestrator/dist/cli.js eval"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3"
+  }
+}
