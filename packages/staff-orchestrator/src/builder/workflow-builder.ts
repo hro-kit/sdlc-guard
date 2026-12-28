@@ -15,7 +15,10 @@ import {
   type WorkflowNode,
 } from '@hro-kit/schemas';
 import { resolveAgentRegistry } from '../config/factory-config.js';
-import { compileWorkflowGraph } from '../ir/compiler.js';
+import {
+  compileWorkflowGraph,
+  type WorkflowSliceOptions,
+} from '../ir/compiler.js';
 import { BUILTIN_AGENT_PRESETS } from '../presets/agents.js';
 
 export interface AddAgentNodeOptions {
@@ -271,6 +274,8 @@ export class WorkflowBuilder {
     options: {
       agents?: Readonly<Record<string, AgentManifest>>;
       workspaceRoot?: string;
+      startFrom?: string;
+      only?: string;
     } = {}
   ): WorkflowGraphIR {
     const baseAgents: Record<string, AgentManifest> = {
@@ -290,7 +295,17 @@ export class WorkflowBuilder {
       };
     }
 
-    return compileWorkflowGraph(this.toDefinition(), mergedAgents);
+    const sliceOptions: WorkflowSliceOptions | undefined =
+      options.startFrom !== undefined || options.only !== undefined
+        ? {
+            ...(options.startFrom !== undefined
+              ? { startFrom: options.startFrom }
+              : {}),
+            ...(options.only !== undefined ? { only: options.only } : {}),
+          }
+        : undefined;
+
+    return compileWorkflowGraph(this.toDefinition(), mergedAgents, sliceOptions);
   }
 }
 

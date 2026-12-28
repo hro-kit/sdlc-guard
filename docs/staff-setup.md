@@ -113,6 +113,36 @@ Start a gated run for any feature or milestone (optionally pass one or more `--c
 pnpm staff start --goal "Add rate limiting to the API gateway" --context "README.md"
 ```
 
+### Selecting Built-In Workflows & Slicing Nodes
+
+Use `--workflow <id>` to select a built-in workflow preset (inspect all DAGs with `pnpm staff workflows`):
+
+| Workflow ID | Graph | Use Case |
+| --- | --- | --- |
+| `pm-arch-exec` *(default)* | `product-manager -> architect -> executor <-> verify` | End-to-end feature delivery from requirements through deterministic verification |
+| `arch-exec` | `architect -> executor <-> verify` | Skip Product Manager and enter directly at Architect with `workSlices` fan-out and verification loop |
+| `arch-only` | `architect` | Read-only architectural design check producing an `ArchitectureSpec` with zero workspace mutations |
+| `quick-fix` | `executor <-> verify` | Low-latency coding fix paired with deterministic `verify-cli` remediation |
+| `feature-factory` | `pm -> architect -> executor <-> verify -> security-review & qa-review -> release-signoff` | Full DAG with parallel Security/QA reviewers and human release sign-off |
+| `legacy-4-stage` | `product-manager -> architect -> planner -> executor` | Classic supervised 4-stage pipeline with approval gates after every stage |
+
+You can also slice any built-in or custom workflow on the fly using `--start-from <node-id>` or `--only <node-id>` (mutually exclusive):
+
+```powershell
+# Run only a read-only architectural review
+pnpm staff start --workflow arch-only --goal "Review sandbox isolation boundaries" --context "AGENTS.md"
+
+# Start directly at Architect and implement + verify
+pnpm staff start --workflow arch-exec --goal "Add rate limiting to the API gateway"
+
+# Slice an existing workflow from a specific node onward (skips upstream nodes)
+pnpm staff start --workflow pm-arch-exec --start-from architect --goal "Refactor parser module"
+
+# Run a single node standalone (or inspect the sliced DAG first)
+pnpm staff workflows pm-arch-exec --only architect
+pnpm staff start --workflow pm-arch-exec --only architect --goal "Audit API contracts"
+```
+
 At every gate you will be asked for permission before the next agent launches:
 - **`[A]` Approve** — Grants permission and hands off to the next agent (logged in `audit-log.jsonl`).
 - **`[R]` Revise** — Sends structured feedback on the message bus and re-runs the current agent inside the sandbox.

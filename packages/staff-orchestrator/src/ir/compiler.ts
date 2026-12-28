@@ -20,6 +20,189 @@ export class WorkflowCompileError extends Error {
   }
 }
 
+export interface WorkflowSliceOptions {
+  /**
+   * Retain this node and all transitively reachable downstream nodes (via `dependsOn` edges).
+   * References (`dependsOn`, `inputs`, `fanOut`, `remediation`) pointing to skipped upstream
+   * nodes are pruned cleanly so the sliced sub-DAG compiles and executes standalone.
+   * Mutually exclusive with `only`.
+   */
+  startFrom?: string;
+  /**
+   * Retain only this single node to run standalone, clearing `dependsOn`, `inputs`,
+   * `fanOut`, and `remediation`.
+   * Mutually exclusive with `startFrom`.
+   */
+  only?: string;
+}
+
+/**
+ * Pure workflow definition slicer supporting `--start-from <nodeId>` and `--only <nodeId>`.
+ *
+ * Behavior:
+ * - Rejects passing both `startFrom` and `only` with a `WorkflowCompileError`.
+ * - Rejects empty or unknown node IDs with a `WorkflowCompileError` listing valid node IDs.
+ * - For `only`: keeps only the target node and removes `dependsOn`, `inputs`, `fanOut`,
+ *   and `remediation` so the node executes cleanly standalone.
+ * - For `startFrom`: keeps the target node and every node transitively reachable downstream
+ *   along `dependsOn` edges. Any `dependsOn` / `inputs` / `fanOut` / `remediation` references
+ *   to skipped upstream nodes are pruned safely (for example, slicing `pm-arch-exec` with
+ *   `startFrom: 'executor'` safely prunes `executor.fanOut` because `architect` was skipped,
+ *   while preserving `verify -> executor` remediation).
+ */
+export function sliceWorkflowDefinition(
+  rawDefinition: WorkflowDefinition,
+  options?: WorkflowSliceOptions
+): WorkflowDefinition {
+  const definition = WorkflowDefinitionSchema.parse(rawDefinition);
+
+  if (
+    !options ||
+    (options.startFrom === undefined && options.only === undefined)
+  ) {
+    return definition;
+  }
+
+  if (options.startFrom !== undefined && options.only !== undefined) {
+    throw new WorkflowCompileError(
+      `Cannot specify both startFrom ("${options.startFrom}") and only ("${options.only}") when slicing workflow "${definition.id}". Choose one.`
+    );
+  }
+
+  const nodesById = new Map<string, WorkflowNode>();
+  for (const node of definition.nodes) {
+    if (nodesById.has(node.id)) {
+      throw new WorkflowCompileError(
+        `Duplicate node ID "${node.id}" in workflow "${definition.id}".`
+      );
+    }
+    nodesById.set(node.id, node);
+  }
+
+  const isOnlyMode = options.only !== undefined;
+  const targetId = (isOnlyMode ? options.only : options.startFrom)!.trim();
+  const validNodeIds = definition.nodes.map((n) => n.id);
+
+  if (targetId.length === 0 || !nodesById.has(targetId)) {
+    throw new WorkflowCompileError(
+      `Unknown node "${targetId}" in workflow "${definition.id}". Valid node IDs: ${validNodeIds.join(', ')}`
+    );
+  }
+
+  const retained = new Set<string>([targetId]);
+  if (!isOnlyMode) {
+    const dependents = new Map<string, string[]>();
+    for (const node of definition.nodes) {
+      for (const depId of node.dependsOn) {
+        const list = dependents.get(depId);
+        if (list) {
+          list.push(node.id);
+        } else {
+          dependents.set(depId, [node.id]);
+        }
+      }
+    }
+
+    const queue: string[] = [targetId];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const childId of dependents.get(current) ?? []) {
+        if (!retained.has(childId)) {
+          retained.add(childId);
+          queue.push(childId);
+        }
+      }
+    }
+  }
+
+  const slicedNodes: WorkflowNode[] = [];
+  for (const node of definition.nodes) {
+    if (!retained.has(node.id)) continue;
+
+    const filteredDependsOn = isOnlyMode
+      ? []
+      : node.dependsOn.filter((depId) => retained.has(depId));
+
+    if (node.kind === 'agent') {
+      const filteredInputs =
+        !isOnlyMode && node.inputs !== undefined
+          ? node.inputs.filter((inputId) => retained.has(inputId))
+          : undefined;
+      const keepFanOut =
+        !isOnlyMode &&
+        node.fanOut !== undefined &&
+        retained.has(node.fanOut.sourceNodeId);
+
+      const { inputs: _droppedInputs, fanOut: _droppedFanOut, ...rest } = node;
+      slicedNodes.push({
+        ...rest,
+        dependsOn: filteredDependsOn,
+        ...(filteredInputs !== undefined && filteredInputs.length > 0
+          ? { inputs: filteredInputs }
+          : {}),
+        ...(keepFanOut && node.fanOut !== undefined
+          ? { fanOut: { ...node.fanOut } }
+          : {}),
+      });
+    } else if (node.kind === 'verify' || node.kind === 'command') {
+      const keepRemediation =
+        !isOnlyMode &&
+        node.remediation !== undefined &&
+        retained.has(node.remediation.targetNodeId);
+
+      const { remediation: _droppedRemediation, ...rest } = node;
+      slicedNodes.push({
+        ...rest,
+        dependsOn: filteredDependsOn,
+        ...(keepRemediation && node.remediation !== undefined
+          ? { remediation: { ...node.remediation } }
+          : {}),
+      });
+    } else {
+      slicedNodes.push({
+        ...node,
+        dependsOn: filteredDependsOn,
+      });
+    }
+  }
+
+  return WorkflowDefinitionSchema.parse({
+    ...definition,
+    nodes: slicedNodes,
+  });
+}
+
+/**
+ * Slices an already-compiled `WorkflowGraphIR` using `sliceWorkflowDefinition` and
+ * recompiles it against `ir.resolvedAgents` to produce a valid, canonically hashed IR.
+ */
+export function sliceWorkflowGraphIR(
+  ir: WorkflowGraphIR,
+  options?: WorkflowSliceOptions
+): WorkflowGraphIR {
+  if (
+    !options ||
+    (options.startFrom === undefined && options.only === undefined)
+  ) {
+    return ir;
+  }
+
+  const definition: WorkflowDefinition = {
+    version: '2',
+    id: ir.id,
+    name: ir.name,
+    description: ir.description,
+    defaultAutonomy: ir.defaultAutonomy,
+    defaultGate: ir.defaultGate,
+    requireStartApproval: ir.requireStartApproval,
+    maxConcurrency: ir.maxConcurrency,
+    nodes: ir.nodeOrder.map((id) => ir.nodes[id]!),
+  };
+
+  const sliced = sliceWorkflowDefinition(definition, options);
+  return compileWorkflowGraph(sliced, ir.resolvedAgents);
+}
+
 /**
  * Produces a deterministic canonical JSON string with lexicographically sorted object keys
  * so semantically identical declarative (YAML/JSON) and programmatic (`WorkflowBuilder`)
@@ -74,9 +257,14 @@ function normalizeNodeForIR(node: WorkflowNode): WorkflowNode {
  */
 export function compileWorkflowGraph(
   rawDefinition: WorkflowDefinition,
-  agentRegistry: Readonly<Record<string, AgentManifest>> = BUILTIN_AGENT_PRESETS
+  agentRegistry: Readonly<Record<string, AgentManifest>> = BUILTIN_AGENT_PRESETS,
+  sliceOptions?: WorkflowSliceOptions
 ): WorkflowGraphIR {
-  const definition = WorkflowDefinitionSchema.parse(rawDefinition);
+  const definition =
+    sliceOptions !== undefined &&
+    (sliceOptions.startFrom !== undefined || sliceOptions.only !== undefined)
+      ? sliceWorkflowDefinition(rawDefinition, sliceOptions)
+      : WorkflowDefinitionSchema.parse(rawDefinition);
 
   const nodesById = new Map<string, WorkflowNode>();
   for (const rawNode of definition.nodes) {

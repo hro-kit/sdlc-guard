@@ -7,7 +7,7 @@ import { BUILTIN_WORKFLOW_PRESETS } from '../presets/workflows.js';
 import { compileWorkflowGraph, WorkflowCompileError } from './compiler.js';
 
 describe('WorkflowGraphIR Compiler & Dual-Authoring Parity', () => {
-  it('compiles all 4 built-in workflow presets into valid WorkflowGraphIR', () => {
+  it('compiles all 6 built-in workflow presets into valid WorkflowGraphIR', () => {
     for (const [id, def] of Object.entries(BUILTIN_WORKFLOW_PRESETS)) {
       const ir = compileWorkflowGraph(def);
       assert.equal(ir.id, id);

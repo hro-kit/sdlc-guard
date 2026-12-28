@@ -31,7 +31,7 @@ import {
   resolveDockerAuthVolumeName,
   SBX_WINDOWS_INSTALL_INSTRUCTIONS,
 } from './sandbox/index.js';
-import { createSoftwareFactory } from './sdk.js';
+import { createSoftwareFactory, type WorkflowSliceOptions } from './sdk.js';
 
 export interface StaffCliIo {
   writeStdout: (text: string) => void;
@@ -76,7 +76,9 @@ Sandbox Teardown Options (sdlc-staff destroy-sandbox):
   --include-auth                  Also remove shared Docker auth volume (requires --force)
 
 Orchestration Options:
-  --workflow <id>                 Select workflow graph (e.g. pm-arch-exec, quick-fix, feature-factory, legacy-4-stage)
+  --workflow <id>                 Select workflow graph (e.g. pm-arch-exec, arch-exec, arch-only, quick-fix, feature-factory, legacy-4-stage)
+  --start-from <node-id>          Start from a specific node and run all downstream nodes (mutually exclusive with --only)
+  --only <node-id>                Run only a single node standalone (mutually exclusive with --start-from)
   --autonomy <mode>               Autonomy level: supervised | risk-gated | autonomous
   --context <file>                Context file to inject (repeatable)
   --workspace <path>              Workspace directory (defaults to current working directory)
@@ -133,6 +135,39 @@ function parseCliArgs(argv: readonly string[]): {
     command: positionals[0] ?? 'help',
     rest: positionals.slice(1),
     flags,
+  };
+}
+
+function parseSingleNodeIdFlag(
+  values: string[] | undefined,
+  flagName: string
+): string | undefined {
+  if (values === undefined) {
+    return undefined;
+  }
+  if (values.length > 1) {
+    throw new Error(`Flag ${flagName} may only be specified once.`);
+  }
+  const value = values[0]?.trim();
+  if (!value || value === 'true') {
+    throw new Error(
+      `Missing node ID for ${flagName}. Example: ${flagName} architect`
+    );
+  }
+  return value;
+}
+
+function parseSliceOptionsFromFlags(
+  flags: Record<string, string[]>
+): WorkflowSliceOptions | undefined {
+  const startFrom = parseSingleNodeIdFlag(flags['start-from'], '--start-from');
+  const only = parseSingleNodeIdFlag(flags.only, '--only');
+  if (startFrom === undefined && only === undefined) {
+    return undefined;
+  }
+  return {
+    ...(startFrom !== undefined ? { startFrom } : {}),
+    ...(only !== undefined ? { only } : {}),
   };
 }
 
@@ -269,8 +304,9 @@ export async function runStaffCli(
 
   if (command === 'workflows') {
     const targetWfId = rest[0];
+    const sliceOptions = parseSliceOptionsFromFlags(flags);
     if (targetWfId) {
-      const ir = factory.compileWorkflow(targetWfId);
+      const ir = factory.compileWorkflow(targetWfId, sliceOptions);
       io.writeStdout(`\nWorkflow:    ${ir.id} (${ir.name})\n`);
       io.writeStdout(`Description: ${ir.description || '-'}\n`);
       io.writeStdout(`IR Hash:     ${ir.irHash}\n`);
@@ -308,6 +344,12 @@ export async function runStaffCli(
         );
       }
       return 0;
+    }
+
+    if (sliceOptions !== undefined) {
+      throw new Error(
+        'Provide a workflow ID when using --start-from or --only with "workflows". Example: sdlc-staff workflows pm-arch-exec --start-from architect'
+      );
     }
 
     const workflows = factory
@@ -624,8 +666,10 @@ export async function runStaffCli(
       );
     }
 
+    const sliceOptions = parseSliceOptionsFromFlags(flags);
+
     // Fail-fast compile check BEFORE checking/launching sandbox
-    const compiled = factory.compileWorkflow(flags.workflow?.[0]);
+    const compiled = factory.compileWorkflow(flags.workflow?.[0], sliceOptions);
 
     const health = await factory.drivers.sandbox.checkHealth(workspaceRoot);
     if (!health.ok) {
