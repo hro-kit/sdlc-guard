@@ -115,6 +115,7 @@ export interface IntentAnalyzer {
 export interface CustomRiskRule {
   ruleId: string;
   glob: string;
+  excludeGlobs?: string[];
   category: RiskFlag['category'];
   severity: RiskLevel;
   summary: string;

@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createDefaultAnalyzerRegistry } from '../ast/index.js';
 import { DEFAULT_POLICY_CONFIG, loadPolicyConfig } from '../config/policy.js';
 import { parseUnifiedDiff } from '../git/diff-parser.js';
@@ -122,6 +124,201 @@ describe('Deterministic Risk Rules Engine', () => {
       )
     );
     assert.equal(computeOverallRisk(flags), 'critical');
+  });
+
+  it('excludes standard test files from churn and built-in infra/auth globs while STILL scanning test files for secret leaks', () => {
+    const bigTestBody = Array.from(
+      { length: 1600 },
+      (_, i) => `+  assert.equal(${i}, ${i});`
+    ).join('\n');
+
+    const safeTestDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/staff-orchestrator/src/sandbox/isolation.test.ts b/packages/staff-orchestrator/src/sandbox/isolation.test.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/packages/staff-orchestrator/src/sandbox/isolation.test.ts',
+        '@@ -0,0 +1,1602 @@',
+        '+import assert from "node:assert/strict";',
+        bigTestBody,
+        '+// done',
+        'diff --git a/packages/server/src/auth/login.spec.ts b/packages/server/src/auth/login.spec.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/packages/server/src/auth/login.spec.ts',
+        '@@ -0,0 +1,2 @@',
+        '+import assert from "node:assert/strict";',
+        '+assert.ok(true);',
+      ].join('\n')
+    );
+
+    const safeFlags = deduplicateAndSortRiskFlags(
+      evaluateRiskRules({
+        diff: safeTestDiff,
+        policy: DEFAULT_POLICY_CONFIG,
+        analyzerRegistry: registry,
+      })
+    );
+    assert.equal(
+      safeFlags.some((f) => f.category === 'high-churn'),
+      false,
+      '1,600 lines of unit tests must not trigger churn-high-lines-high'
+    );
+    assert.equal(
+      safeFlags.some((f) => f.category === 'infra-sandbox'),
+      false,
+      'isolation.test.ts must not trigger glob-infra-sandbox or struct-infra-config-change'
+    );
+    assert.equal(
+      safeFlags.some((f) => f.ruleId === 'glob-auth-security'),
+      false,
+      'login.spec.ts must not trigger glob-auth-security'
+    );
+    assert.equal(computeOverallRisk(safeFlags), 'low');
+
+    // Negative security invariant: inline secrets in test files MUST still trigger critical!
+    const secretInTestDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/staff-orchestrator/src/sandbox/isolation.test.ts b/packages/staff-orchestrator/src/sandbox/isolation.test.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/packages/staff-orchestrator/src/sandbox/isolation.test.ts',
+        '@@ -0,0 +1,2 @@',
+        '+const token = "ghp_1234567890abcdefghijklmnopqrstuvwx";',
+        '+export const len = token.length;',
+      ].join('\n')
+    );
+
+    const secretFlags = deduplicateAndSortRiskFlags(
+      evaluateRiskRules({
+        diff: secretInTestDiff,
+        policy: DEFAULT_POLICY_CONFIG,
+        analyzerRegistry: registry,
+      })
+    );
+    assert.ok(
+      secretFlags.some(
+        (f) => f.ruleId === 'sec-inline-secret' && f.severity === 'critical'
+      ),
+      'Hardcoded secret in a test file must still trigger critical sec-inline-secret'
+    );
+    assert.equal(computeOverallRisk(secretFlags), 'critical');
+  });
+
+  it('avoids duplicate glob + structural infra-sandbox flags on the same file and skips src/sandbox TS modules', () => {
+    const diff = parseUnifiedDiff(
+      [
+        'diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml',
+        '--- a/.github/workflows/ci.yml',
+        '+++ b/.github/workflows/ci.yml',
+        '@@ -1,3 +1,4 @@',
+        ' name: CI',
+        '+  # minor comment update',
+        ' jobs:',
+        'diff --git a/docker/Dockerfile.agent b/docker/Dockerfile.agent',
+        '--- a/docker/Dockerfile.agent',
+        '+++ b/docker/Dockerfile.agent',
+        '@@ -1,2 +1,3 @@',
+        ' FROM node:20-alpine',
+        '+USER root',
+        'diff --git a/packages/staff-orchestrator/src/sandbox/worktree-manager.ts b/packages/staff-orchestrator/src/sandbox/worktree-manager.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/packages/staff-orchestrator/src/sandbox/worktree-manager.ts',
+        '@@ -0,0 +1,2 @@',
+        '+export const WORKTREE_MODE = "isolated";',
+        '+export const MAX_WAVES = 4;',
+      ].join('\n')
+    );
+
+    const flags = deduplicateAndSortRiskFlags(
+      evaluateRiskRules({
+        diff,
+        policy: DEFAULT_POLICY_CONFIG,
+        analyzerRegistry: registry,
+      })
+    );
+
+    const ciInfraFlags = flags.filter(
+      (f) =>
+        f.filePath === '.github/workflows/ci.yml' &&
+        f.category === 'infra-sandbox'
+    );
+    assert.equal(ciInfraFlags.length, 1);
+    assert.equal(ciInfraFlags[0]?.ruleId, 'struct-infra-config-change');
+    assert.equal(ciInfraFlags[0]?.severity, 'high');
+
+    const dockerInfraFlags = flags.filter(
+      (f) =>
+        f.filePath === 'docker/Dockerfile.agent' &&
+        f.category === 'infra-sandbox'
+    );
+    assert.equal(dockerInfraFlags.length, 1);
+    assert.equal(
+      dockerInfraFlags[0]?.ruleId,
+      'struct-infra-privileged-config'
+    );
+    assert.equal(dockerInfraFlags[0]?.severity, 'critical');
+
+    assert.equal(
+      flags.some(
+        (f) =>
+          f.filePath ===
+            'packages/staff-orchestrator/src/sandbox/worktree-manager.ts' &&
+          f.category === 'infra-sandbox'
+      ),
+      false
+    );
+  });
+
+  it('respects customRules excludeGlobs and validates repo .verify.config.json excludes schemas.test.ts', async () => {
+    const thisDir = path.dirname(fileURLToPath(import.meta.url));
+    const repoRoot = path.resolve(thisDir, '..', '..', '..', '..');
+    const { config: repoPolicy } = await loadPolicyConfig({ cwd: repoRoot });
+
+    const schemaDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/schemas/src/schemas.test.ts b/packages/schemas/src/schemas.test.ts',
+        '--- a/packages/schemas/src/schemas.test.ts',
+        '+++ b/packages/schemas/src/schemas.test.ts',
+        '@@ -1,2 +1,3 @@',
+        ' import assert from "node:assert/strict";',
+        '+assert.equal(1, 1);',
+        'diff --git a/packages/schemas/src/factory.ts b/packages/schemas/src/factory.ts',
+        '--- a/packages/schemas/src/factory.ts',
+        '+++ b/packages/schemas/src/factory.ts',
+        '@@ -1,2 +1,3 @@',
+        ' import { z } from "zod";',
+        '+export const DemoSchema = z.string();',
+      ].join('\n')
+    );
+
+    const flags = deduplicateAndSortRiskFlags(
+      evaluateRiskRules({
+        diff: schemaDiff,
+        policy: repoPolicy,
+        analyzerRegistry: registry,
+      })
+    );
+
+    assert.equal(
+      flags.some(
+        (f) =>
+          f.ruleId === 'sdlc-guard-shared-schemas' &&
+          f.filePath === 'packages/schemas/src/schemas.test.ts'
+      ),
+      false,
+      'schemas.test.ts must be excluded from sdlc-guard-shared-schemas'
+    );
+    assert.ok(
+      flags.some(
+        (f) =>
+          f.ruleId === 'sdlc-guard-shared-schemas' &&
+          f.filePath === 'packages/schemas/src/factory.ts' &&
+          f.severity === 'high'
+      ),
+      'Production schema file factory.ts must still trigger sdlc-guard-shared-schemas'
+    );
   });
 });
 

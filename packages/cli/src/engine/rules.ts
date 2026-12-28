@@ -1,5 +1,6 @@
 import { computeBlastRadius, filterIgnoredDiff } from './blast-radius.js';
-import { matchAnyGlob, matchGlob } from './glob.js';
+import { isTestFilePath, matchAnyGlob, matchGlob } from './glob.js';
+import { RISK_SEVERITY_RANK } from './scorer.js';
 import {
   containsSecretPattern,
   extractBoundedHunkSnippet,
@@ -23,6 +24,25 @@ interface BuiltInGlobRule {
   readonly globs: readonly string[];
   readonly summary: (filePath: string) => string;
 }
+
+/**
+ * Globs matching genuine CI workflows, container definitions, IaC templates,
+ * Kubernetes/Helm manifests, and sandbox configuration/script files
+ * (excluding arbitrary application source files like `.ts`/`.js` under `src/sandbox/`).
+ */
+export const INFRA_SANDBOX_CONFIG_GLOBS: readonly string[] = [
+  '.github/workflows/**',
+  '**/.github/workflows/**',
+  '**/Dockerfile*',
+  '**/Containerfile*',
+  '**/docker-compose*.{yml,yaml}',
+  '**/*.tf',
+  '**/*.tfvars',
+  '**/k8s/**',
+  '**/helm/**',
+  '**/.gitlab-ci.yml',
+  '**/sandbox/**/*.{yaml,yml,json,toml,sh,bash,zsh,hcl,conf,cfg,ini}',
+] as const;
 
 export const BUILT_IN_GLOB_RULES: readonly BuiltInGlobRule[] = [
   {
@@ -92,18 +112,7 @@ export const BUILT_IN_GLOB_RULES: readonly BuiltInGlobRule[] = [
     ruleId: 'glob-infra-sandbox',
     category: 'infra-sandbox',
     severity: 'high',
-    globs: [
-      '.github/workflows/**',
-      '**/.github/workflows/**',
-      '**/Dockerfile*',
-      '**/docker-compose*',
-      '**/*.tf',
-      '**/*.tfvars',
-      '**/k8s/**',
-      '**/helm/**',
-      '**/.gitlab-ci.yml',
-      '**/sandbox/**',
-    ],
+    globs: INFRA_SANDBOX_CONFIG_GLOBS,
     summary: (fp) =>
       `CI workflow, container, infrastructure, or sandbox configuration modified (${fp}).`,
   },
@@ -135,6 +144,14 @@ function matchCustomRuleOnFile(
   rule: CustomRiskRule
 ): { matched: boolean; hunkIndex?: number } {
   if (!matchGlob(file.filePath, rule.glob)) {
+    return { matched: false };
+  }
+
+  if (
+    rule.excludeGlobs !== undefined &&
+    rule.excludeGlobs.length > 0 &&
+    matchAnyGlob(file.filePath, rule.excludeGlobs)
+  ) {
     return { matched: false };
   }
 
@@ -220,24 +237,15 @@ export function evaluateRiskRules(input: EvaluateRiskRulesInput): RiskFlag[] {
       }
     }
 
-    // 2. Built-in path glob rules
-    for (const globRule of BUILT_IN_GLOB_RULES) {
-      if (matchAnyGlob(file.filePath, globRule.globs)) {
-        const snippet = extractBoundedHunkSnippet(file, 0, maxSnippetChars);
-        flags.push({
-          ruleId: globRule.ruleId,
-          category: globRule.category,
-          severity: globRule.severity,
-          filePath: file.filePath,
-          summary: globRule.summary(file.filePath),
-          ...(snippet !== undefined ? { hunkSnippet: snippet } : {}),
-        });
-      }
-    }
-
-    // 3. Pluggable AST & structural analyzers
+    // 2. Pluggable AST & structural analyzers
+    const analyzedCategoryMaxRank = new Map<RiskFlag['category'], number>();
     const signals = input.analyzerRegistry.analyzeFile(file);
     for (const sig of signals) {
+      const sigRank = RISK_SEVERITY_RANK[sig.severity];
+      const prevRank = analyzedCategoryMaxRank.get(sig.category) ?? -1;
+      if (sigRank > prevRank) {
+        analyzedCategoryMaxRank.set(sig.category, sigRank);
+      }
       const snippet = extractBoundedHunkSnippet(
         file,
         sig.hunkIndex,
@@ -251,6 +259,28 @@ export function evaluateRiskRules(input: EvaluateRiskRulesInput): RiskFlag[] {
         summary: sig.summary,
         ...(snippet !== undefined ? { hunkSnippet: snippet } : {}),
       });
+    }
+
+    // 3. Built-in path glob rules (skip standard test files; avoid duplicate flags when a structural analyzer already classified this file+category at >= severity)
+    if (!isTestFilePath(file.filePath)) {
+      for (const globRule of BUILT_IN_GLOB_RULES) {
+        const existingAnalyzerRank =
+          analyzedCategoryMaxRank.get(globRule.category) ?? -1;
+        if (existingAnalyzerRank >= RISK_SEVERITY_RANK[globRule.severity]) {
+          continue;
+        }
+        if (matchAnyGlob(file.filePath, globRule.globs)) {
+          const snippet = extractBoundedHunkSnippet(file, 0, maxSnippetChars);
+          flags.push({
+            ruleId: globRule.ruleId,
+            category: globRule.category,
+            severity: globRule.severity,
+            filePath: file.filePath,
+            summary: globRule.summary(file.filePath),
+            ...(snippet !== undefined ? { hunkSnippet: snippet } : {}),
+          });
+        }
+      }
     }
 
     // 4. Local policy customRules
@@ -300,7 +330,7 @@ export function evaluateRiskRules(input: EvaluateRiskRulesInput): RiskFlag[] {
       category: 'high-churn',
       severity: 'critical',
       filePath: '<aggregate>',
-      summary: `Critical deletion churn: ${churnDeletions} lines deleted (${Math.round(deletionRatio * 100)}% of non-lockfile diff lines).`,
+      summary: `Critical deletion churn: ${churnDeletions} lines deleted (${Math.round(deletionRatio * 100)}% of churn-eligible diff lines).`,
     });
   } else if (
     churnDeletions >= t.largeDeletionLinesHigh &&
@@ -311,7 +341,7 @@ export function evaluateRiskRules(input: EvaluateRiskRulesInput): RiskFlag[] {
       category: 'high-churn',
       severity: 'high',
       filePath: '<aggregate>',
-      summary: `High deletion churn: ${churnDeletions} lines deleted (${Math.round(deletionRatio * 100)}% of non-lockfile diff lines).`,
+      summary: `High deletion churn: ${churnDeletions} lines deleted (${Math.round(deletionRatio * 100)}% of churn-eligible diff lines).`,
     });
   }
 
@@ -321,7 +351,7 @@ export function evaluateRiskRules(input: EvaluateRiskRulesInput): RiskFlag[] {
       category: 'high-churn',
       severity: 'high',
       filePath: '<aggregate>',
-      summary: `Very high code churn: ${churnLines} modified lines (+${churnAdditions} / -${churnDeletions}) excluding lockfiles.`,
+      summary: `Very high code churn: ${churnLines} modified lines (+${churnAdditions} / -${churnDeletions}) excluding lockfiles and test files.`,
     });
   } else if (churnLines >= t.highChurnLinesMedium) {
     flags.push({
@@ -329,7 +359,7 @@ export function evaluateRiskRules(input: EvaluateRiskRulesInput): RiskFlag[] {
       category: 'high-churn',
       severity: 'medium',
       filePath: '<aggregate>',
-      summary: `Elevated code churn: ${churnLines} modified lines (+${churnAdditions} / -${churnDeletions}) excluding lockfiles.`,
+      summary: `Elevated code churn: ${churnLines} modified lines (+${churnAdditions} / -${churnDeletions}) excluding lockfiles and test files.`,
     });
   }
 
@@ -339,7 +369,7 @@ export function evaluateRiskRules(input: EvaluateRiskRulesInput): RiskFlag[] {
       category: 'high-churn',
       severity: 'high',
       filePath: '<aggregate>',
-      summary: `Large file sprawl: ${churnFiles} non-lockfile files modified in a single change.`,
+      summary: `Large file sprawl: ${churnFiles} churn-eligible files modified in a single change.`,
     });
   } else if (churnFiles >= t.highChurnFilesMedium) {
     flags.push({
@@ -347,7 +377,7 @@ export function evaluateRiskRules(input: EvaluateRiskRulesInput): RiskFlag[] {
       category: 'high-churn',
       severity: 'medium',
       filePath: '<aggregate>',
-      summary: `Broad file churn: ${churnFiles} non-lockfile files modified.`,
+      summary: `Broad file churn: ${churnFiles} churn-eligible files modified.`,
     });
   }
 

@@ -10,6 +10,12 @@
     {
       "ruleId": "sdlc-guard-shared-schemas",
       "glob": "packages/schemas/src/**",
+      "excludeGlobs": [
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/__tests__/**",
+        "**/__fixtures__/**"
+      ],
       "category": "public-api",
       "severity": "high",
       "summary": "Shared @hro-kit/schemas contracts modified; verify backwards compatibility across CLI and orchestrator."

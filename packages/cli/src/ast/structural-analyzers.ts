@@ -1,4 +1,9 @@
-import { matchAnyGlob, normalizeRepoPath } from '../engine/glob.js';
+import {
+  isTestFilePath,
+  matchAnyGlob,
+  normalizeRepoPath,
+} from '../engine/glob.js';
+import { INFRA_SANDBOX_CONFIG_GLOBS } from '../engine/rules.js';
 import type {
   LanguageAnalyzer,
   ParsedFileDiff,
@@ -32,6 +37,9 @@ export class SqlAndMigrationAnalyzer implements LanguageAnalyzer {
   readonly id = 'sql-migration';
 
   supports(filePath: string): boolean {
+    if (isTestFilePath(filePath)) {
+      return false;
+    }
     return matchAnyGlob(filePath, SQL_MIGRATION_GLOBS);
   }
 
@@ -198,10 +206,7 @@ export class ApiContractAnalyzer implements LanguageAnalyzer {
 
   supports(filePath: string): boolean {
     const normalized = normalizeRepoPath(filePath);
-    if (
-      normalized.includes('__tests__') ||
-      /\.test\.|\.spec\./i.test(normalized)
-    ) {
+    if (isTestFilePath(normalized)) {
       return false;
     }
     return matchAnyGlob(normalized, API_CONTRACT_GLOBS);
@@ -433,6 +438,9 @@ export class DependencyAnalyzer implements LanguageAnalyzer {
   readonly id = 'dependency-manifest';
 
   supports(filePath: string): boolean {
+    if (isTestFilePath(filePath)) {
+      return false;
+    }
     return matchAnyGlob(filePath, DEPENDENCY_MANIFEST_GLOBS);
   }
 
@@ -493,30 +501,12 @@ export class DependencyAnalyzer implements LanguageAnalyzer {
 // 5. Infrastructure, CI Workflow, Container & Sandbox Config Analyzer
 // ============================================================================
 
-const INFRA_SANDBOX_GLOBS: readonly string[] = [
-  '.github/workflows/**',
-  '**/.github/workflows/**',
-  '**/Dockerfile*',
-  'Dockerfile*',
-  '**/docker-compose*.yml',
-  '**/docker-compose*.yaml',
-  'docker-compose*.yml',
-  'docker-compose*.yaml',
-  '**/*.tf',
-  '**/*.tfvars',
-  '**/k8s/**',
-  '**/helm/**',
-  '**/.gitlab-ci.yml',
-  '.gitlab-ci.yml',
-  '**/sandbox/**',
-];
-
 const PRIVILEGED_INFRA_PATTERNS: ReadonlyArray<{
   re: RegExp;
   label: string;
 }> = [
   { re: /\bprivileged\s*:\s*true\b/i, label: 'privileged: true' },
-  { re: /\b--privileged\b/, label: '--privileged' },
+  { re: /(?<![A-Za-z0-9_-])--privileged\b/, label: '--privileged' },
   { re: /^\s*USER\s+root\b/i, label: 'USER root' },
   { re: /\bpull_request_target\b/, label: 'pull_request_target' },
   { re: /\bpermissions\s*:\s*write-all\b/i, label: 'permissions: write-all' },
@@ -524,7 +514,7 @@ const PRIVILEGED_INFRA_PATTERNS: ReadonlyArray<{
     re: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba)?sh\b/i,
     label: 'remote shell pipe (curl/wget | sh)',
   },
-  { re: /\b--no-sandbox\b/, label: '--no-sandbox' },
+  { re: /(?<![A-Za-z0-9_-])--no-sandbox\b/, label: '--no-sandbox' },
   { re: /\bhostNetwork\s*:\s*true\b/, label: 'hostNetwork: true' },
   { re: /\bhostPID\s*:\s*true\b/, label: 'hostPID: true' },
   { re: /\bSYS_ADMIN\b/, label: 'CAP_SYS_ADMIN' },
@@ -534,7 +524,10 @@ export class InfraSandboxAnalyzer implements LanguageAnalyzer {
   readonly id = 'infra-sandbox';
 
   supports(filePath: string): boolean {
-    return matchAnyGlob(filePath, INFRA_SANDBOX_GLOBS);
+    if (isTestFilePath(filePath)) {
+      return false;
+    }
+    return matchAnyGlob(filePath, INFRA_SANDBOX_CONFIG_GLOBS);
   }
 
   analyze(file: ParsedFileDiff): StructuralSignal[] {
