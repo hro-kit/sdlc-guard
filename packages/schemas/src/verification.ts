@@ -119,16 +119,21 @@ export const RoleConfigSchema = z.object({
 });
 export type RoleConfig = z.infer<typeof RoleConfigSchema>;
 
+export const SandboxNameStrategySchema = z.enum(['static', 'per-workspace']);
+export type SandboxNameStrategy = z.infer<typeof SandboxNameStrategySchema>;
+
 export const StaffConfigSchema = z.object({
   version: z.literal('1'),
   projectName: z.string().min(1),
   sandbox: z.object({
     provider: z.enum(['sbx', 'docker']),
     sandboxName: z.string().min(1),
+    sandboxNameStrategy: SandboxNameStrategySchema.optional(),
     sbxKit: z.string().min(1).default('docker.io/sbx/antigravity-kit:latest'),
     networkPolicy: z.enum(['strict', 'balanced', 'open']).default('balanced'),
     dockerImage: z.string().min(1).default('sdlc-staff-agent:local'),
     strictReadOnlyGuard: z.boolean().default(true),
+    sharedAuthVolumeName: z.string().min(1).optional(),
   }),
   auth: z.object({
     /**

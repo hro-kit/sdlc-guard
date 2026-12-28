@@ -1,8 +1,18 @@
-import type { StaffConfig } from '@hro-kit/schemas';
+import type { FactorySandboxConfig, SandboxNameStrategy, StaffConfig } from '@hro-kit/schemas';
 import {
-  spawnCapture,
-  spawnInteractive,
+  doesMountMatchWorkspace,
+  extractMountedWorkspacesFromSbxInspect,
+  resolveEffectiveSandboxName,
+} from './naming.js';
+import {
+  DEFAULT_SANDBOX_COMMAND_RUNNER,
+  SandboxDestructiveTeardownError,
+  SandboxMountMismatchError,
   validateSafeWorkingSubdir,
+  type SandboxCapabilities,
+  type SandboxCommandRunner,
+  type SandboxDestroyOptions,
+  type SandboxDestroyResult,
   type SandboxExecOptions,
   type SandboxExecResult,
   type SandboxHealth,
@@ -20,21 +30,82 @@ export const SBX_WINDOWS_INSTALL_INSTRUCTIONS = [
   '  pnpm staff auth',
 ];
 
+export interface SbxSandboxProviderOptions {
+  defaultWorkspaceRoot?: string;
+  runner?: SandboxCommandRunner;
+  platform?: NodeJS.Platform;
+}
+
 export class SbxSandboxProvider implements SandboxProvider {
   readonly name = 'sbx' as const;
-  private readonly sandboxName: string;
+  readonly capabilities: SandboxCapabilities = {
+    isolatedWorktrees: true,
+  };
+  private readonly baseSandboxName: string;
+  private readonly sandboxNameStrategy: SandboxNameStrategy;
   private readonly sbxKit: string;
   private readonly networkPolicy: StaffConfig['sandbox']['networkPolicy'];
+  private readonly defaultWorkspaceRoot?: string;
+  private readonly runner: SandboxCommandRunner;
+  private readonly platform: NodeJS.Platform;
 
-  constructor(config: StaffConfig['sandbox']) {
-    this.sandboxName = config.sandboxName;
+  constructor(
+    config: StaffConfig['sandbox'] | FactorySandboxConfig,
+    options: SbxSandboxProviderOptions = {}
+  ) {
+    this.baseSandboxName = config.sandboxName;
+    this.sandboxNameStrategy = config.sandboxNameStrategy ?? 'per-workspace';
     this.sbxKit = config.sbxKit;
     this.networkPolicy = config.networkPolicy;
+    this.defaultWorkspaceRoot = options.defaultWorkspaceRoot;
+    this.runner = options.runner ?? DEFAULT_SANDBOX_COMMAND_RUNNER;
+    this.platform = options.platform ?? process.platform;
   }
 
-  async checkHealth(_workspaceRoot: string): Promise<SandboxHealth> {
+  resolveSandboxName(workspaceRoot: string): string {
+    return resolveEffectiveSandboxName(
+      {
+        sandboxName: this.baseSandboxName,
+        sandboxNameStrategy: this.sandboxNameStrategy,
+      },
+      workspaceRoot,
+      this.platform
+    );
+  }
+
+  private assertMountedWorkspaceMatches(
+    sandboxName: string,
+    workspaceRoot: string,
+    inspectStdout: string
+  ): void {
+    const mountedWorkspaces = extractMountedWorkspacesFromSbxInspect(inspectStdout);
+    if (
+      mountedWorkspaces.length > 0 &&
+      !doesMountMatchWorkspace(mountedWorkspaces, workspaceRoot, this.platform)
+    ) {
+      throw new SandboxMountMismatchError(
+        sandboxName,
+        workspaceRoot,
+        mountedWorkspaces,
+        [
+          `sbx sandbox "${sandboxName}" is mounted to a different workspace:`,
+          `  Expected workspace: ${workspaceRoot}`,
+          `  Mounted workspace:  ${mountedWorkspaces.join(', ')}`,
+          'Refusing to execute inside the wrong worktree mount. To resolve:',
+          '  1. Use sandbox.sandboxNameStrategy: "per-workspace" (default) in .sdlc/config.yaml to isolate sandboxes per worktree, OR',
+          '  2. Configure a unique sandbox.sandboxName for this worktree, OR',
+          '  3. Remove the mismatched sandbox explicitly with: sdlc-staff destroy-sandbox --force',
+        ].join('\n')
+      );
+    }
+  }
+
+  async checkHealth(workspaceRoot: string): Promise<SandboxHealth> {
+    const effectiveName = this.resolveSandboxName(workspaceRoot);
     try {
-      const versionRes = await spawnCapture('sbx', ['--version'], { timeoutMs: 10_000 });
+      const versionRes = await this.runner.capture('sbx', ['--version'], {
+        timeoutMs: 10_000,
+      });
       if (versionRes.exitCode !== 0) {
         return {
           ok: false,
@@ -44,19 +115,38 @@ export class SbxSandboxProvider implements SandboxProvider {
         };
       }
 
-      const inspectRes = await spawnCapture('sbx', ['inspect', this.sandboxName], {
+      const inspectRes = await this.runner.capture('sbx', ['inspect', effectiveName], {
         timeoutMs: 10_000,
       });
+
+      const version = versionRes.stdout.trim() || versionRes.stderr.trim();
+      if (inspectRes.exitCode === 0) {
+        try {
+          this.assertMountedWorkspaceMatches(
+            effectiveName,
+            workspaceRoot,
+            inspectRes.stdout
+          );
+        } catch (err) {
+          return {
+            ok: false,
+            provider: 'sbx',
+            version,
+            sandboxExists: true,
+            message: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
 
       return {
         ok: true,
         provider: 'sbx',
-        version: versionRes.stdout.trim() || versionRes.stderr.trim(),
+        version,
         sandboxExists: inspectRes.exitCode === 0,
         message:
           inspectRes.exitCode === 0
-            ? `sbx ready; sandbox "${this.sandboxName}" exists.`
-            : `sbx ready; sandbox "${this.sandboxName}" will be created on first run or via "pnpm staff auth".`,
+            ? `sbx ready; sandbox "${effectiveName}" exists (strategy=${this.sandboxNameStrategy}).`
+            : `sbx ready; sandbox "${effectiveName}" (strategy=${this.sandboxNameStrategy}) will be created on first run or via "pnpm staff auth".`,
       };
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
@@ -70,60 +160,78 @@ export class SbxSandboxProvider implements SandboxProvider {
   }
 
   async ensureSandbox(workspaceRoot: string): Promise<void> {
-    const inspectRes = await spawnCapture('sbx', ['inspect', this.sandboxName], {
+    const effectiveName = this.resolveSandboxName(workspaceRoot);
+    const inspectRes = await this.runner.capture('sbx', ['inspect', effectiveName], {
       timeoutMs: 15_000,
     });
     if (inspectRes.exitCode === 0) {
+      this.assertMountedWorkspaceMatches(
+        effectiveName,
+        workspaceRoot,
+        inspectRes.stdout
+      );
       return;
     }
 
     const createArgs = [
       'create',
       '--name',
-      this.sandboxName,
+      effectiveName,
       '--kit',
       this.sbxKit,
       'antigravity',
       workspaceRoot,
     ];
-    const createRes = await spawnCapture('sbx', createArgs, {
+    const createRes = await this.runner.capture('sbx', createArgs, {
       cwd: workspaceRoot,
       timeoutMs: 180_000,
     });
 
     if (createRes.exitCode !== 0) {
       throw new Error(
-        `Failed to create sbx sandbox "${this.sandboxName}" (exit ${createRes.exitCode}):\n${createRes.stderr || createRes.stdout}`
+        `Failed to create sbx sandbox "${effectiveName}" (exit ${createRes.exitCode}):\n${createRes.stderr || createRes.stdout}`
       );
     }
 
     // Best-effort network policy initialization
-    await spawnCapture('sbx', ['policy', 'init', this.networkPolicy], {
-      cwd: workspaceRoot,
-      timeoutMs: 15_000,
-    }).catch(() => undefined);
+    await this.runner
+      .capture('sbx', ['policy', 'init', this.networkPolicy], {
+        cwd: workspaceRoot,
+        timeoutMs: 15_000,
+      })
+      .catch(() => undefined);
   }
 
   /**
    * Launches interactive Antigravity inside the persistent sbx microVM so the user
-   * completes Google OAuth ONCE. All 4 staff roles then reuse that single OAuth session
+   * completes Google OAuth ONCE. All staff roles then reuse that single OAuth session
    * via `sbx exec -i <sandboxName> agy --output-format json --model <role-model> ...`.
    */
   async runInteractiveAuth(workspaceRoot: string): Promise<number> {
-    const inspectRes = await spawnCapture('sbx', ['inspect', this.sandboxName], {
+    const effectiveName = this.resolveSandboxName(workspaceRoot);
+    const inspectRes = await this.runner.capture('sbx', ['inspect', effectiveName], {
       timeoutMs: 15_000,
     });
 
     if (inspectRes.exitCode === 0) {
-      return spawnInteractive('sbx', ['exec', '-it', this.sandboxName, 'agy'], workspaceRoot);
+      this.assertMountedWorkspaceMatches(
+        effectiveName,
+        workspaceRoot,
+        inspectRes.stdout
+      );
+      return this.runner.interactive(
+        'sbx',
+        ['exec', '-it', effectiveName, 'agy'],
+        workspaceRoot
+      );
     }
 
-    return spawnInteractive(
+    return this.runner.interactive(
       'sbx',
       [
         'run',
         '--name',
-        this.sandboxName,
+        effectiveName,
         '--kit',
         this.sbxKit,
         'antigravity',
@@ -134,6 +242,7 @@ export class SbxSandboxProvider implements SandboxProvider {
   }
 
   async exec(command: string[], options: SandboxExecOptions): Promise<SandboxExecResult> {
+    const effectiveName = this.resolveSandboxName(options.workspaceRoot);
     await this.ensureSandbox(options.workspaceRoot);
 
     const args: string[] = ['exec'];
@@ -157,19 +266,50 @@ export class SbxSandboxProvider implements SandboxProvider {
           ]
         : command;
 
-    args.push(this.sandboxName, ...effectiveCommand);
+    args.push(effectiveName, ...effectiveCommand);
 
-    return spawnCapture('sbx', args, {
+    return this.runner.capture('sbx', args, {
       cwd: options.workspaceRoot,
       stdin: options.stdin,
       timeoutMs: (options.timeoutSeconds ?? 600) * 1000,
     });
   }
 
-  async destroy(): Promise<void> {
-    const res = await spawnCapture('sbx', ['rm', this.sandboxName], { timeoutMs: 30_000 });
-    if (res.exitCode !== 0) {
-      throw new Error(`Failed to remove sbx sandbox "${this.sandboxName}": ${res.stderr}`);
+  async destroy(options: SandboxDestroyOptions = {}): Promise<SandboxDestroyResult> {
+    const targetWorkspace = options.workspaceRoot ?? this.defaultWorkspaceRoot;
+
+    if (this.sandboxNameStrategy === 'static' && options.force !== true) {
+      throw new SandboxDestructiveTeardownError(
+        `Refusing to remove static/shared sbx sandbox "${this.baseSandboxName}" without explicit confirmation (force: true / --force). Other worktrees or sessions may share this microVM.`
+      );
     }
+
+    if (this.sandboxNameStrategy === 'per-workspace' && !targetWorkspace) {
+      throw new SandboxDestructiveTeardownError(
+        `Cannot destroy per-workspace sbx sandbox for base "${this.baseSandboxName}" without a workspaceRoot.`
+      );
+    }
+
+    const effectiveName =
+      this.sandboxNameStrategy === 'per-workspace' && targetWorkspace
+        ? this.resolveSandboxName(targetWorkspace)
+        : this.baseSandboxName;
+
+    const res = await this.runner.capture('sbx', ['rm', effectiveName], {
+      timeoutMs: 30_000,
+    });
+    if (res.exitCode !== 0) {
+      throw new Error(
+        `Failed to remove sbx sandbox "${effectiveName}": ${res.stderr || res.stdout}`
+      );
+    }
+
+    return {
+      removedSandboxName: effectiveName,
+      message:
+        this.sandboxNameStrategy === 'per-workspace'
+          ? `Removed workspace-scoped sbx sandbox "${effectiveName}" (other worktrees' sandboxes and global sbx secrets were preserved).`
+          : `Removed static sbx sandbox "${effectiveName}".`,
+    };
   }
 }

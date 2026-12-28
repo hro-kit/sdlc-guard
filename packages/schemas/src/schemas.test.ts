@@ -8,12 +8,15 @@ import {
   CheckpointStateSchema,
   EvaluationReportSchema,
   EvaluationScenarioSchema,
+  FactorySandboxConfigSchema,
+  FanOutSpecSchema,
   GatePolicySchema,
   LifecycleEventSchema,
   ProductSpecSchema,
   ReviewReportSchema,
   ROLE_JSON_SCHEMAS,
   RunStateSchema,
+  SandboxNameStrategySchema,
   SlugIdSchema,
   STAFF_PIPELINE_ORDER,
   StaffConfigSchema,
@@ -324,5 +327,36 @@ describe('@hro-kit/schemas', () => {
       ],
     });
     assert.equal(report.summary.passRate, 1);
+  });
+
+  it('validates sandboxNameStrategy, sharedAuthVolumeName, and fanOut isolation with v1 backwards compatibility', () => {
+    assert.equal(SandboxNameStrategySchema.parse('per-workspace'), 'per-workspace');
+    assert.equal(SandboxNameStrategySchema.parse('static'), 'static');
+
+    const defaultSandbox = FactorySandboxConfigSchema.parse({});
+    assert.equal(defaultSandbox.sandboxName, 'sdlc-staff-workspace');
+    assert.equal(defaultSandbox.sandboxNameStrategy, 'per-workspace');
+    assert.equal(defaultSandbox.sharedAuthVolumeName, undefined);
+
+    const customSandbox = FactorySandboxConfigSchema.parse({
+      provider: 'docker',
+      sandboxName: 'my-box',
+      sandboxNameStrategy: 'static',
+      sharedAuthVolumeName: 'shared-auth-home',
+    });
+    assert.equal(customSandbox.sandboxNameStrategy, 'static');
+    assert.equal(customSandbox.sharedAuthVolumeName, 'shared-auth-home');
+
+    const fanOutDefault = FanOutSpecSchema.parse({ sourceNodeId: 'architect' });
+    assert.equal(fanOutDefault.isolation, undefined);
+
+    const fanOutWorktree = FanOutSpecSchema.parse({
+      sourceNodeId: 'architect',
+      overlapPolicy: 'serialize',
+      maxConcurrency: 3,
+      isolation: 'worktree',
+    });
+    assert.equal(fanOutWorktree.isolation, 'worktree');
+    assert.equal(fanOutWorktree.maxConcurrency, 3);
   });
 });

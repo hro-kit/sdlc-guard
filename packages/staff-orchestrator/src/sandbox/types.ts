@@ -35,14 +35,64 @@ export interface SandboxCapabilities {
   isolatedWorktrees?: boolean;
 }
 
+export interface SandboxDestroyOptions {
+  /**
+   * Workspace root used to resolve workspace-scoped sandbox names.
+   */
+  workspaceRoot?: string;
+  /**
+   * When true, also removes shared authentication volumes/state (e.g. Docker `${sandboxName}-home`).
+   * Defaults to false so workspace teardown preserves shared OAuth/auth state for other sessions.
+   */
+  includeAuth?: boolean;
+  /**
+   * Explicit confirmation required before destructive teardown of shared or static sandboxes.
+   */
+  force?: boolean;
+}
+
+export interface SandboxDestroyResult {
+  removedSandboxName?: string;
+  removedAuthVolume?: string;
+  skippedAuthVolume?: string;
+  message: string;
+}
+
+export interface SandboxCommandRunner {
+  capture: typeof spawnCapture;
+  interactive: typeof spawnInteractive;
+}
+
+export class SandboxMountMismatchError extends Error {
+  override readonly name = 'SandboxMountMismatchError';
+
+  constructor(
+    readonly sandboxName: string,
+    readonly expectedWorkspace: string,
+    readonly mountedWorkspaces: readonly string[],
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+export class SandboxDestructiveTeardownError extends Error {
+  override readonly name = 'SandboxDestructiveTeardownError';
+
+  constructor(message: string) {
+    super(message);
+  }
+}
+
 export interface SandboxProvider {
   readonly name: string;
   readonly capabilities?: SandboxCapabilities;
+  resolveSandboxName?(workspaceRoot: string): string;
   checkHealth(workspaceRoot: string): Promise<SandboxHealth>;
   ensureSandbox(workspaceRoot: string): Promise<void>;
   runInteractiveAuth(workspaceRoot: string): Promise<number>;
   exec(command: string[], options: SandboxExecOptions): Promise<SandboxExecResult>;
-  destroy(): Promise<void>;
+  destroy(options?: SandboxDestroyOptions): Promise<SandboxDestroyResult | void>;
 }
 
 /**
@@ -186,3 +236,8 @@ export async function spawnInteractive(
     child.on('close', (code) => resolve(code ?? 1));
   });
 }
+
+export const DEFAULT_SANDBOX_COMMAND_RUNNER: SandboxCommandRunner = {
+  capture: spawnCapture,
+  interactive: spawnInteractive,
+};

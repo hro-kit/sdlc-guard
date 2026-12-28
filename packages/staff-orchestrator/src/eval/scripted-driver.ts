@@ -37,6 +37,7 @@ export const LOCAL_FIXTURE_SANDBOX_NAME = 'local-fixture-sandbox';
  */
 export class LocalFixtureSandbox implements SandboxProvider {
   readonly name = LOCAL_FIXTURE_SANDBOX_NAME;
+  readonly capabilities = { isolatedWorktrees: true };
 
   constructor(
     private readonly guard: { readonly allowSimulatedTrustedFixturesOnly: true }
@@ -175,9 +176,20 @@ export class ScriptedScenarioDriver implements AgentDriver {
       await delay(step.delayMs);
     }
 
+    const targetDir =
+      request.workingSubdir !== undefined
+        ? path.resolve(
+            request.workspaceRoot,
+            validateSafeWorkingSubdir(
+              request.workspaceRoot,
+              request.workingSubdir
+            )
+          )
+        : request.workspaceRoot || this.fixtureDir;
+
     for (const mut of step.fileMutations) {
       const absTarget = resolveConfinedFilePath(
-        this.fixtureDir,
+        targetDir,
         mut.path,
         `simulatedScript.fileMutations["${mut.path}"]`
       );

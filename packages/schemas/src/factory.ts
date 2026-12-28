@@ -12,6 +12,7 @@ import {
   RiskFlagSchema,
   RunStateSchema,
   RunStatusSchema,
+  SandboxNameStrategySchema,
   StageStatusSchema,
 } from './verification.js';
 
@@ -165,11 +166,15 @@ export const RemediationSpecSchema = z.object({
 });
 export type RemediationSpec = z.infer<typeof RemediationSpecSchema>;
 
+export const FanOutIsolationModeSchema = z.enum(['shared', 'worktree']);
+export type FanOutIsolationMode = z.infer<typeof FanOutIsolationModeSchema>;
+
 export const FanOutSpecSchema = z.object({
   sourceNodeId: NodeIdSchema,
   field: z.literal('workSlices').default('workSlices'),
   overlapPolicy: z.enum(['serialize', 'reject']).default('serialize'),
   maxConcurrency: z.number().int().positive().max(16).optional(),
+  isolation: FanOutIsolationModeSchema.optional(),
 });
 export type FanOutSpec = z.infer<typeof FanOutSpecSchema>;
 
@@ -292,10 +297,12 @@ export type WorkflowGraphIR = z.infer<typeof WorkflowGraphIRSchema>;
 export const FactorySandboxConfigSchema = z.object({
   provider: z.enum(['sbx', 'docker']).default('sbx'),
   sandboxName: z.string().min(1).default('sdlc-staff-workspace'),
+  sandboxNameStrategy: SandboxNameStrategySchema.default('per-workspace'),
   sbxKit: z.string().min(1).default('docker.io/sbx/antigravity-kit:latest'),
   networkPolicy: z.enum(['strict', 'balanced', 'open']).default('balanced'),
   dockerImage: z.string().min(1).default('sdlc-staff-agent:local'),
   strictReadOnlyGuard: z.boolean().default(true),
+  sharedAuthVolumeName: z.string().min(1).optional(),
 });
 export type FactorySandboxConfig = z.infer<typeof FactorySandboxConfigSchema>;
 

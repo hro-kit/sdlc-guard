@@ -49,6 +49,7 @@ export * from './engine/workflow-engine.js';
 export interface CreateSoftwareFactoryOptions {
   workspaceRoot?: string;
   workingSubdir?: string;
+  worktreeBaseDir?: string;
   configPath?: string;
   timeoutSeconds?: string;
   executorTimeoutSeconds?: string;
@@ -128,6 +129,9 @@ export function createSoftwareFactory(
     workspaceRoot: environment.workspaceRoot,
     ...(options.workingSubdir !== undefined
       ? { workingSubdir: options.workingSubdir }
+      : {}),
+    ...(options.worktreeBaseDir !== undefined
+      ? { worktreeBaseDir: options.worktreeBaseDir }
       : {}),
     authMode: environment.config.auth.mode,
     strictReadOnlyGuard: environment.config.sandbox.strictReadOnlyGuard,
