@@ -1,6 +1,7 @@
 import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { STANDARD_TEST_FILE_GLOBS } from '../engine/glob.js';
 import {
   ConfigError,
   RiskFlagSchema,
@@ -19,6 +20,7 @@ export const DEFAULT_CHURN_IGNORE_PATHS: readonly string[] = [
   '**/poetry.lock',
   '**/Gemfile.lock',
   '**/*.snap',
+  ...STANDARD_TEST_FILE_GLOBS,
 ] as const;
 
 export const DEFAULT_CONFIG_FILENAMES: readonly string[] = [
@@ -30,6 +32,7 @@ export const DEFAULT_CONFIG_FILENAMES: readonly string[] = [
 export const CustomRiskRuleSchema = z.object({
   ruleId: z.string().min(1),
   glob: z.string().min(1),
+  excludeGlobs: z.array(z.string().min(1)).optional(),
   category: RiskFlagSchema.shape.category.default('other'),
   severity: RiskLevelSchema,
   summary: z.string().min(1),

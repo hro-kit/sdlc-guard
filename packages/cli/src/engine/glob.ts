@@ -177,6 +177,23 @@ export function matchGlob(filePath: string, pattern: string): boolean {
 }
 
 /**
+ * Standard unit/integration test and fixture file glob conventions.
+ */
+export const STANDARD_TEST_FILE_GLOBS: readonly string[] = [
+  '**/*.test.*',
+  '**/*.spec.*',
+  '**/__tests__/**',
+  '**/__fixtures__/**',
+] as const;
+
+/**
+ * Returns true if `filePath` matches standard unit/integration test or fixture conventions.
+ */
+export function isTestFilePath(filePath: string): boolean {
+  return matchAnyGlob(filePath, STANDARD_TEST_FILE_GLOBS);
+}
+
+/**
  * Returns true if `filePath` matches at least one pattern in `patterns`.
  */
 export function matchAnyGlob(

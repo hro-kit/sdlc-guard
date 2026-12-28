@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  isTestFilePath,
   matchAnyGlob,
   matchGlob,
   normalizeRepoPath,
@@ -69,6 +70,20 @@ describe('POSIX Glob Matcher', () => {
     assert.equal(matchAnyGlob('yarn.lock', patterns), true);
     assert.equal(matchAnyGlob('src/index.ts', patterns), false);
   });
+
+  it('classifies standard test and fixture paths with isTestFilePath', () => {
+    assert.equal(
+      isTestFilePath('packages/staff-orchestrator/src/sandbox/isolation.test.ts'),
+      true
+    );
+    assert.equal(isTestFilePath('packages/schemas/src/schemas.test.ts'), true);
+    assert.equal(isTestFilePath('src/auth/login.spec.tsx'), true);
+    assert.equal(isTestFilePath('packages/cli/src/__tests__/helper.ts'), true);
+    assert.equal(isTestFilePath('packages/cli/src/__fixtures__/diffs.ts'), true);
+    assert.equal(isTestFilePath('packages/schemas/src/factory.ts'), false);
+    assert.equal(isTestFilePath('.github/workflows/ci.yml'), false);
+    assert.equal(isTestFilePath('docker/Dockerfile.agent'), false);
+  });
 });
 
 describe('Policy Config Loader', () => {
@@ -100,6 +115,7 @@ describe('Policy Config Loader', () => {
             {
               ruleId: 'custom-billing',
               glob: 'packages/billing/**',
+              excludeGlobs: ['**/*.test.*'],
               severity: 'critical',
               summary: 'Billing module modified',
               contentRegex: 'stripe\\.(charges|paymentIntents)',
@@ -124,6 +140,7 @@ describe('Policy Config Loader', () => {
       assert.equal(config.thresholds.multiModuleBlastRadius, 6);
       assert.equal(config.customRules.length, 1);
       assert.equal(config.customRules[0]?.category, 'other');
+      assert.deepEqual(config.customRules[0]?.excludeGlobs, ['**/*.test.*']);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

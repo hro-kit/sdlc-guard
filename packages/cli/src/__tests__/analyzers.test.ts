@@ -134,6 +134,218 @@ describe('TypeScript Syntactic AST Analyzer', () => {
       false
     );
   });
+
+  it('distinguishes purely additive optional TS API extensions and method-body refactors from breaking API changes', () => {
+    // 1. Optional property added to exported interface + optional method + compatible void->union return
+    const additiveInterfaceDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/sdk/src/types.ts b/packages/sdk/src/types.ts',
+        '--- a/packages/sdk/src/types.ts',
+        '+++ b/packages/sdk/src/types.ts',
+        '@@ -1,6 +1,8 @@',
+        ' export interface SandboxProvider {',
+        '   readonly name: string;',
+        '+  readonly capabilities?: { isolatedWorktrees?: boolean };',
+        '+  resolveSandboxName?(workspaceRoot: string): string;',
+        '-  destroy(): Promise<void>;',
+        '+  destroy(options?: { force?: boolean }): Promise<{ ok: boolean } | void>;',
+        ' }',
+      ].join('\n')
+    );
+    const ifaceSignals = registry.analyzeFile(additiveInterfaceDiff.files[0]!);
+    assert.equal(
+      ifaceSignals.some((s) => s.ruleId === 'ast-ts-public-api-breaking'),
+      false
+    );
+    assert.ok(
+      ifaceSignals.some(
+        (s) => s.ruleId === 'ast-ts-public-api-change' && s.severity === 'medium'
+      )
+    );
+
+    // 2. Optional property added to exported object type alias
+    const additiveTypeDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/sdk/src/options.ts b/packages/sdk/src/options.ts',
+        '--- a/packages/sdk/src/options.ts',
+        '+++ b/packages/sdk/src/options.ts',
+        '@@ -1,4 +1,5 @@',
+        ' export type FactoryOptions = {',
+        '   workspaceRoot?: string;',
+        '+  worktreeBaseDir?: string;',
+        ' };',
+      ].join('\n')
+    );
+    const typeSignals = registry.analyzeFile(additiveTypeDiff.files[0]!);
+    assert.equal(
+      typeSignals.some((s) => s.ruleId === 'ast-ts-public-api-breaking'),
+      false
+    );
+    assert.ok(
+      typeSignals.some(
+        (s) => s.ruleId === 'ast-ts-public-api-change' && s.severity === 'medium'
+      )
+    );
+
+    // 3. Widened union parameter + optional/default parameter on exported function
+    const additiveFnDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/sdk/src/factory.ts b/packages/sdk/src/factory.ts',
+        '--- a/packages/sdk/src/factory.ts',
+        '+++ b/packages/sdk/src/factory.ts',
+        '@@ -1,4 +1,5 @@',
+        ' export function createProvider(',
+        '-  config: BaseConfig',
+        '+  config: BaseConfig | ExtendedConfig,',
+        '+  workspaceRoot?: string,',
+        '+  retries = 3',
+        ' ): Provider {',
+        '   return make(config);',
+        ' }',
+      ].join('\n')
+    );
+    const fnSignals = registry.analyzeFile(additiveFnDiff.files[0]!);
+    assert.equal(
+      fnSignals.some((s) => s.ruleId === 'ast-ts-public-api-breaking'),
+      false
+    );
+    assert.ok(
+      fnSignals.some(
+        (s) => s.ruleId === 'ast-ts-public-api-change' && s.severity === 'medium'
+      )
+    );
+
+    // 4. Mid-class method-body refactor + template-literal method extension (optional param + Promise<void> -> Promise<Result>)
+    const classBodyAndAdditiveMethodDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/sdk/src/engine.ts b/packages/sdk/src/engine.ts',
+        '--- a/packages/sdk/src/engine.ts',
+        '+++ b/packages/sdk/src/engine.ts',
+        '@@ -120,12 +120,14 @@ export class WorkflowEngine {',
+        '     const items = this.load();',
+        '-    const results: unknown[] = [];',
+        '+    const results = new Map<string, unknown>();',
+        '     for (const item of items) {',
+        '-      emit({ nodeId: item.id, status: "ok" });',
+        '+      emit({ nodeId: item.id, status: "done" });',
+        '     }',
+        '   }',
+        ' ',
+        '-  async destroy(): Promise<void> {',
+        '-    await remove(`${this.name}-home`);',
+        '+  async destroy(options: { force?: boolean } = {}): Promise<{ removed: string }> {',
+        '+    const label = `${this.name}-home`;',
+        '+    await remove(label);',
+        '+    return { removed: label };',
+        '   }',
+        ' }',
+      ].join('\n')
+    );
+    const classSignals = registry.analyzeFile(
+      classBodyAndAdditiveMethodDiff.files[0]!
+    );
+    assert.equal(
+      classSignals.some((s) => s.ruleId === 'ast-ts-public-api-breaking'),
+      false
+    );
+    assert.ok(
+      classSignals.some(
+        (s) => s.ruleId === 'ast-ts-public-api-change' && s.severity === 'medium'
+      )
+    );
+  });
+
+  it('still flags genuinely breaking TS API mutations as high (required interface props, removals, param narrowing, mid-class removals)', () => {
+    // 1. Adding a REQUIRED property to an exported interface
+    const reqInterfacePropDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/sdk/src/types.ts b/packages/sdk/src/types.ts',
+        '--- a/packages/sdk/src/types.ts',
+        '+++ b/packages/sdk/src/types.ts',
+        '@@ -1,4 +1,5 @@',
+        ' export interface ClientOptions {',
+        '   baseUrl: string;',
+        '+  tenantId: string;',
+        ' }',
+      ].join('\n')
+    );
+    assert.ok(
+      registry
+        .analyzeFile(reqInterfacePropDiff.files[0]!)
+        .some(
+          (s) =>
+            s.ruleId === 'ast-ts-public-api-breaking' && s.severity === 'high'
+        )
+    );
+
+    // 2. Removing a property in a mid-interface hunk
+    const midInterfaceRemoveDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/sdk/src/types.ts b/packages/sdk/src/types.ts',
+        '--- a/packages/sdk/src/types.ts',
+        '+++ b/packages/sdk/src/types.ts',
+        '@@ -40,4 +40,3 @@ export interface LargeConfig {',
+        '   retries?: number;',
+        '-  timeoutMs?: number;',
+        '   debug?: boolean;',
+      ].join('\n')
+    );
+    assert.ok(
+      registry
+        .analyzeFile(midInterfaceRemoveDiff.files[0]!)
+        .some(
+          (s) =>
+            s.ruleId === 'ast-ts-public-api-breaking' && s.severity === 'high'
+        )
+    );
+
+    // 3. Narrowing a union parameter type on an exported function
+    const narrowParamDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/sdk/src/api.ts b/packages/sdk/src/api.ts',
+        '--- a/packages/sdk/src/api.ts',
+        '+++ b/packages/sdk/src/api.ts',
+        '@@ -1,3 +1,3 @@',
+        '-export function parseInput(raw: string | Buffer): string {',
+        '+export function parseInput(raw: string): string {',
+        '   return String(raw);',
+        ' }',
+      ].join('\n')
+    );
+    assert.ok(
+      registry
+        .analyzeFile(narrowParamDiff.files[0]!)
+        .some(
+          (s) =>
+            s.ruleId === 'ast-ts-public-api-breaking' && s.severity === 'high'
+        )
+    );
+
+    // 4. Removing a public method inside a mid-class hunk
+    const midClassMethodRemoveDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/sdk/src/client.ts b/packages/sdk/src/client.ts',
+        '--- a/packages/sdk/src/client.ts',
+        '+++ b/packages/sdk/src/client.ts',
+        '@@ -90,6 +90,2 @@ export class ApiClient {',
+        '   async ping(): Promise<boolean> {',
+        '     return true;',
+        '   }',
+        '-  async deleteAccount(id: string): Promise<void> {',
+        '-    await this.http.delete(id);',
+        '-  }',
+        ' }',
+      ].join('\n')
+    );
+    assert.ok(
+      registry
+        .analyzeFile(midClassMethodRemoveDiff.files[0]!)
+        .some(
+          (s) =>
+            s.ruleId === 'ast-ts-public-api-breaking' && s.severity === 'high'
+        )
+    );
+  });
 });
 
 describe('Structural Analyzers (SQL/Prisma, Contracts, Polyglot Auth, Dependencies, Infra)', () => {
@@ -273,6 +485,72 @@ describe('Structural Analyzers (SQL/Prisma, Contracts, Polyglot Auth, Dependenci
     const wfSignals = registry.analyzeFile(workflowDiff.files[0]!);
     assert.ok(
       wfSignals.some(
+        (s) =>
+          s.ruleId === 'struct-infra-privileged-config' &&
+          s.severity === 'critical'
+      )
+    );
+  });
+
+  it('scopes InfraSandboxAnalyzer to genuine infra/sandbox configs and skips src/sandbox TS modules and test files', () => {
+    // TS application modules and test files under src/sandbox/ must NOT trigger infra-sandbox
+    const tsSandboxDiff = parseUnifiedDiff(
+      [
+        'diff --git a/packages/staff-orchestrator/src/sandbox/naming.ts b/packages/staff-orchestrator/src/sandbox/naming.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/packages/staff-orchestrator/src/sandbox/naming.ts',
+        '@@ -0,0 +1,3 @@',
+        '+export function resolveName(base: string): string {',
+        '+  return base;',
+        '+}',
+        'diff --git a/packages/staff-orchestrator/src/sandbox/isolation.test.ts b/packages/staff-orchestrator/src/sandbox/isolation.test.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/packages/staff-orchestrator/src/sandbox/isolation.test.ts',
+        '@@ -0,0 +1,2 @@',
+        '+import assert from "node:assert/strict";',
+        '+assert.equal(1, 1);',
+      ].join('\n')
+    );
+
+    for (const file of tsSandboxDiff.files) {
+      const signals = registry.analyzeFile(file);
+      assert.equal(
+        signals.some((s) => s.category === 'infra-sandbox'),
+        false,
+        `Unexpected infra-sandbox signal on ${file.filePath}`
+      );
+    }
+
+    // Genuine sandbox config files (.yaml, .toml, .sh, Dockerfile) MUST still trigger
+    const sandboxConfigDiff = parseUnifiedDiff(
+      [
+        'diff --git a/config/sandbox/network.yaml b/config/sandbox/network.yaml',
+        '--- a/config/sandbox/network.yaml',
+        '+++ b/config/sandbox/network.yaml',
+        '@@ -1,2 +1,3 @@',
+        ' policy: strict',
+        '+egress: allow-registry',
+        'diff --git a/sandbox/entrypoint.sh b/sandbox/entrypoint.sh',
+        '--- a/sandbox/entrypoint.sh',
+        '+++ b/sandbox/entrypoint.sh',
+        '@@ -1,2 +1,3 @@',
+        ' #!/bin/sh',
+        '+exec chromium --no-sandbox',
+      ].join('\n')
+    );
+
+    const yamlSignals = registry.analyzeFile(sandboxConfigDiff.files[0]!);
+    assert.ok(
+      yamlSignals.some(
+        (s) => s.ruleId === 'struct-infra-config-change' && s.severity === 'high'
+      )
+    );
+
+    const shSignals = registry.analyzeFile(sandboxConfigDiff.files[1]!);
+    assert.ok(
+      shSignals.some(
         (s) =>
           s.ruleId === 'struct-infra-privileged-config' &&
           s.severity === 'critical'
