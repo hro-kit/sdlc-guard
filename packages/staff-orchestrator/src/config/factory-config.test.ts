@@ -1,8 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadFactoryConfig } from './factory-config.js';
 import { parseYamlDocument, YamlParseError } from './yaml-parser.js';
 import {
@@ -266,6 +267,40 @@ nodes:
       assert.equal(adaptedWf.nodes[2]?.gate?.mode, 'always');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('loads and validates all tracked provider example configs in .sdlc/examples/', () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const repoRoot = path.resolve(testDir, '..', '..', '..', '..');
+    const examplesDir = path.join(repoRoot, '.sdlc', 'examples');
+    const exampleFiles = readdirSync(examplesDir)
+      .filter((f) => f.endsWith('.config.yaml'))
+      .sort();
+
+    assert.ok(
+      exampleFiles.length >= 5,
+      `Expected at least 5 provider examples, found: ${exampleFiles.join(', ')}`
+    );
+
+    for (const file of exampleFiles) {
+      const loaded = loadFactoryConfig(repoRoot, {
+        configPath: `.sdlc/examples/${file}`,
+      });
+      assert.equal(loaded.sourceVersion, '2', `${file} should parse as v2 FactoryConfig`);
+      assert.ok(loaded.agents['product-manager'], `${file} missing product-manager agent`);
+      assert.ok(loaded.agents.architect, `${file} missing architect agent`);
+      assert.ok(loaded.agents.executor, `${file} missing executor agent`);
+      assert.equal(
+        loaded.agents.executor.canMutateWorkspace,
+        true,
+        `${file} executor should preserve canMutateWorkspace=true`
+      );
+      assert.equal(
+        loaded.agents.architect.canMutateWorkspace,
+        false,
+        `${file} architect should remain read-only`
+      );
     }
   });
 });

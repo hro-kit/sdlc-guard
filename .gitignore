@@ -6,5 +6,12 @@ dist/
 !.env.example
 .sdlc/runs/
 .sdlc/tmp/
+.sdlc/config.yaml
+.sdlc/config.yml
+.sdlc/config.json
+.sdlc/staff.config.yaml
+.sdlc/staff.config.yml
+.sdlc/staff.config.json
+.sdlc/staff.*.config.json
 .DS_Store
 Thumbs.db

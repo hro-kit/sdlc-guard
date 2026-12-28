@@ -1,0 +1,71 @@
+# Example SDLC Staff configuration: Antigravity (Google OAuth)
+#
+# Quick start:
+#   1. Copy this file to .sdlc/config.yaml (gitignored locally):
+#        cp .sdlc/examples/antigravity.config.yaml .sdlc/config.yaml
+#   2. Authenticate once inside the isolated sandbox:
+#        pnpm staff auth
+#   3. Optional: inspect available models via `pnpm staff models` and replace
+#      "" below with specific model IDs if you want to pin per-role models.
+
+version: "2"
+projectName: "<PROJECT_NAME>"
+defaultWorkflow: pm-arch-exec
+defaultAutonomy: risk-gated
+
+sandbox:
+  # Default: Docker Sandboxes (sbx). Set to "docker" for standard Docker Engine
+  # fallback using docker/Dockerfile.agent.
+  provider: sbx
+  sandboxName: sdlc-staff-workspace
+  sbxKit: "docker.io/sbx/antigravity-kit:latest"
+  networkPolicy: balanced
+  dockerImage: "sdlc-staff-agent:local"
+  strictReadOnlyGuard: true
+
+auth:
+  mode: antigravity-oauth
+  apiProvider: gemini
+  apiBaseUrl: ""
+  apiKeyEnvVar: GEMINI_API_KEY
+  sbxSecretName: google
+
+# Leave model as "" to use Antigravity's default model, or pin model IDs from
+# `pnpm staff models` (for example, "<ANTIGRAVITY_REASONING_MODEL>" / "<ANTIGRAVITY_CODING_MODEL>").
+agents:
+  product-manager:
+    id: product-manager
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  architect:
+    id: architect
+    model: ""
+    reasoningEffort: xhigh
+    maxTurns: 20
+    timeoutSeconds: 2400
+  planner:
+    id: planner
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  executor:
+    id: executor
+    model: ""
+    reasoningEffort: medium
+    maxTurns: 40
+    timeoutSeconds: 0
+  security-reviewer:
+    id: security-reviewer
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200
+  qa-reviewer:
+    id: qa-reviewer
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200

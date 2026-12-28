@@ -1,0 +1,75 @@
+# Example SDLC Staff configuration: OpenAI / Codex (API Gateway)
+#
+# Note: Runs through the sandboxed `api-gateway` worker using OpenAI's
+# Chat Completions API (no native Codex CLI OAuth driver is bundled yet).
+#
+# Quick start:
+#   1. Copy this file to .sdlc/config.yaml (gitignored locally):
+#        cp .sdlc/examples/codex.config.yaml .sdlc/config.yaml
+#   2. Replace the <OPENAI_*> model placeholders below with current OpenAI /
+#      Codex model IDs from https://platform.openai.com/docs/models
+#   3. Configure a single shared credential once:
+#        sbx secret set openai
+#      (or export OPENAI_API_KEY in your shell for local/Docker fallback)
+
+version: "2"
+projectName: "<PROJECT_NAME>"
+defaultWorkflow: pm-arch-exec
+defaultAutonomy: risk-gated
+
+sandbox:
+  # Default: Docker Sandboxes (sbx). Set to "docker" for standard Docker Engine
+  # fallback using docker/Dockerfile.agent.
+  provider: sbx
+  sandboxName: sdlc-staff-workspace
+  sbxKit: "docker.io/sbx/antigravity-kit:latest"
+  networkPolicy: balanced
+  dockerImage: "sdlc-staff-agent:local"
+  strictReadOnlyGuard: true
+
+auth:
+  mode: api-gateway
+  apiProvider: openai
+  # Leave empty for https://api.openai.com/v1, or set a corporate gateway URL.
+  apiBaseUrl: ""
+  apiKeyEnvVar: OPENAI_API_KEY
+  sbxSecretName: openai
+
+# Replace placeholders with current OpenAI / Codex model IDs.
+agents:
+  product-manager:
+    id: product-manager
+    model: "<OPENAI_REASONING_MODEL>"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  architect:
+    id: architect
+    model: "<OPENAI_REASONING_MODEL>"
+    reasoningEffort: xhigh
+    maxTurns: 20
+    timeoutSeconds: 2400
+  planner:
+    id: planner
+    model: "<OPENAI_REASONING_MODEL>"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  executor:
+    id: executor
+    model: "<OPENAI_CODEX_MODEL>"
+    reasoningEffort: medium
+    maxTurns: 40
+    timeoutSeconds: 0
+  security-reviewer:
+    id: security-reviewer
+    model: "<OPENAI_REASONING_MODEL>"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200
+  qa-reviewer:
+    id: qa-reviewer
+    model: "<OPENAI_REASONING_MODEL>"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200

@@ -5,7 +5,7 @@ This workspace is part of **SDLC Guard**, which includes a multi-role AI enginee
 1. **Product Manager** (`product-manager`) — High-reasoning model, read-only workspace, outputs `ProductSpec`
 2. **Architect** (`architect`) — Highest-reasoning model (`xhigh`), read-only workspace, outputs `ArchitectureSpec`
 3. **Planner** (`planner`) — High-reasoning model, read-only workspace, outputs `ExecutionPlan`
-4. **Executor** (`executor`) — Fast coding model (`gemini-4-neon-medium` or coding model of choice), isolated workspace write/test access, outputs `ExecutionReport` + `VerificationPayload` + `.verify-feedback.json`
+4. **Executor** (`executor`) — Fast coding model of choice, isolated workspace write/test access, outputs `ExecutionReport` + `VerificationPayload` + `.verify-feedback.json`
 
 Every agent runs **exclusively inside an isolated Docker Sandbox (`sbx`) microVM**, communicates via the persisted inter-agent message bus (`.sdlc/runs/<run-id>/messages.jsonl`), and **asks for your explicit permission before advancing to the next agent**.
 
@@ -44,16 +44,38 @@ If you ever want to run on a CI box or machine with standard Docker Engine inste
    ```powershell
    docker build -t sdlc-staff-agent:local -f docker/Dockerfile.agent .
    ```
-3. Set `"provider": "docker"` in `.sdlc/staff.config.json`.
+3. Set `provider: docker` in `.sdlc/config.yaml` (or legacy `.sdlc/staff.config.json`).
 
 ---
 
-## 2. Authenticate ONCE for All 4 Agents & All Models
+## 2. Create Your Local Config from a Provider Example
+
+Personal staff configs (`.sdlc/config.yaml`, `.sdlc/staff.config.json`) are **gitignored** so model choices and provider preferences stay local to each developer. Starter templates with model placeholders live in `.sdlc/examples/`:
+
+| Template | Provider / Auth Mode | Secret / Env Var |
+| --- | --- | --- |
+| `.sdlc/examples/antigravity.config.yaml` | Antigravity (`antigravity-oauth`) | One-time `pnpm staff auth` OAuth login |
+| `.sdlc/examples/claude.config.yaml` | Anthropic / Claude (`api-gateway`, `anthropic`) | `sbx secret set anthropic` / `ANTHROPIC_API_KEY` |
+| `.sdlc/examples/codex.config.yaml` | OpenAI / Codex (`api-gateway`, `openai`) | `sbx secret set openai` / `OPENAI_API_KEY` |
+| `.sdlc/examples/grok.config.yaml` | xAI / Grok (`api-gateway`, `openai-compatible` → `https://api.x.ai/v1`) | `sbx secret set xai` / `XAI_API_KEY` |
+| `.sdlc/examples/gemini-api.config.yaml` | Google Gemini (`api-gateway`, `gemini`) | `sbx secret set google` / `GEMINI_API_KEY` |
+
+Copy the template that matches your provider to `.sdlc/config.yaml` and replace the `<..._MODEL>` placeholders with current model IDs:
+
+```powershell
+Copy-Item .sdlc/examples/claude.config.yaml .sdlc/config.yaml
+```
+
+*(Note: Claude, OpenAI/Codex, and Grok currently run through the sandboxed `api-gateway` worker using their respective APIs rather than native `claude`/`codex` CLI OAuth drivers.)*
+
+---
+
+## 3. Authenticate ONCE for All Agents & All Models
 
 You never need to configure API keys per agent or repeat OAuth per agent.
 
-### Mode A: Single Google OAuth via Antigravity / Gemini Pro (Default)
-All 4 agents run inside the same isolated `sbx` Antigravity microVM (`sdlc-staff-workspace`) using `docker.io/sbx/antigravity-kit:latest`, sharing ONE persisted OAuth login while selecting different models and reasoning effort per role:
+### Mode A: Single Google OAuth via Antigravity / Gemini Pro
+All agents run inside the same isolated `sbx` Antigravity microVM (`sdlc-staff-workspace`) using `docker.io/sbx/antigravity-kit:latest`, sharing ONE persisted OAuth login while selecting different models and reasoning effort per role:
 
 ```powershell
 pnpm staff auth
@@ -68,30 +90,22 @@ Check which exact model IDs are available in your subscription:
 ```powershell
 pnpm staff models
 ```
-Update `roles.<role>.model` in `.sdlc/staff.config.json` if you want to pin specific model names returned by `pnpm staff models` (leave `""` to use Antigravity's default model for a role, or set a lighter/faster coding model for `executor` vs a stronger reasoning model for `architect`).
+Update `agents.<role>.model` in `.sdlc/config.yaml` if you want to pin specific model names returned by `pnpm staff models` (leave `""` to use Antigravity's default model for a role, or set a lighter/faster coding model for `executor` vs a stronger reasoning model for `architect`).
 
-### Mode B: Enterprise Single API Key / Unified LLM Gateway (`api-gateway`)
-For teams/companies using API keys or a single corporate OAuth/OIDC LLM Gateway (LiteLLM, OpenRouter, Vertex/Bedrock gateway):
-1. In `.sdlc/staff.config.json`, change:
-   ```json
-   "auth": {
-     "mode": "api-gateway",
-     "apiProvider": "gemini",
-     "apiBaseUrl": "",
-     "apiKeyEnvVar": "GEMINI_API_KEY",
-     "sbxSecretName": "google"
-   }
-   ```
-   Supported `apiProvider` values: `"gemini"`, `"anthropic"`, `"openai"`, `"openai-compatible"` (for a single corporate OAuth/OIDC gateway endpoint via `apiBaseUrl`).
+### Mode B: Single API Key / Unified LLM Gateway (`api-gateway`)
+For Anthropic/Claude, OpenAI/Codex, xAI/Grok, Gemini API, or a single corporate OAuth/OIDC LLM Gateway (LiteLLM, OpenRouter, Vertex/Bedrock gateway):
+1. Start from one of the `api-gateway` templates in `.sdlc/examples/` and copy it to `.sdlc/config.yaml`, replacing the `<..._MODEL>` placeholders with current model IDs.
+   Supported `apiProvider` values: `"gemini"`, `"anthropic"`, `"openai"`, `"openai-compatible"` (for xAI Grok or a corporate gateway endpoint via `apiBaseUrl`).
 2. Store **one** credential on the host proxy (never baked into the VM):
    ```powershell
-   sbx secret set google
+   sbx secret set <sbxSecretName>
    ```
-   All 4 agents inherit that single proxy-injected credential automatically while using their own configured `model`.
+   *(e.g., `anthropic`, `openai`, `xai`, or `google`)*
+   All agents inherit that single proxy-injected credential automatically while using their own configured `model`.
 
 ---
 
-## 3. Run Your First Gated 4-Agent Build
+## 4. Run Your First Gated Build
 
 Start a gated run for any feature or milestone (optionally pass one or more `--context <file>` docs):
 
