@@ -180,7 +180,7 @@ Never commit directly to `main`. Use lowercase ASCII letters, digits, and hyphen
 Allowed `<type>` prefixes: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `ci`, `release`.
 
 Examples:
-- `feat/auto-inject-agents-md`
+- `feat/worktree-sandbox-isolation`
 - `fix/verify-cli-gate-false-positives`
 - `chore/provider-config-examples`
 - `docs/42-add-agents-guide`
@@ -198,10 +198,15 @@ Use Conventional Commits for both commit subjects and PR titles:
 - **Types:** `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `ci`, `perf`, `build`
 - **Scopes:** `schemas`, `cli`, `staff`, `ci`, `docs`, `repo`
 - **Examples:**
-  - `feat(staff): auto-inject AGENTS.md into prompt builder`
+  - `feat(staff): load target repository AGENTS.md in prompt builder`
   - `fix(cli): prevent double-counted risk scoring on fixture diffs`
   - `docs: add AGENTS.md with multi-agent concurrency rules`
   - `chore(schemas): pin zod schema snapshot tests`
+
+### Task finalization, automatic PR creation, and PR scoping
+
+- **Always open a PR automatically when finalizing a task:** Once a task's changes are verified (`build`, `typecheck`, `test`, `verify-cli`), automatically commit on the task's dedicated branch (branched off latest `origin/main` in an isolated worktree), push to `origin`, open a PR targeting `main` (`gh pr create`), remove the temporary worktree, and return the PR URL—do not wait for the user to ask. Skip PR creation only when explicitly operating in read-only/planning mode or when the user asks to hold off.
+- **One cohesive change per PR:** Keep PRs small, focused, and independently reviewable. Do **not** bundle unrelated follow-up features, refactors, or opportunistic cleanups into the same PR—ship the current task in its own PR and track follow-ups for separate branches/PRs. Push additional commits to an existing open PR only for direct review feedback or refinements belonging strictly to that PR's scope.
 
 ### Commit signing & PR checklist
 
