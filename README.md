@@ -118,6 +118,35 @@ node packages/cli/dist/cli.js --help
 | `2` | CLI usage or policy configuration validation error |
 | `3` | Runtime, git, or filesystem I/O error |
 
+### GitHub Actions CI Integration (2-Job Split + Approval Override)
+
+[`.github/workflows/ci.yml`](./.github/workflows/ci.yml) splits CI into two independent status checks so broken builds/tests stay strictly blocking while elevated risk flags can be explicitly accepted by a human reviewer:
+
+1. **`Build & Test` (always blocking):** Runs build, typecheck, and tests, uploading `.verify-test.log` as a short-lived artifact (`if: always()`). Broken builds or failing tests can **never** be overridden.
+2. **`Risk Verification` (`needs: build-and-test`, `if: always()`):** Runs on `pull_request` (`opened`, `synchronize`, `reopened`, `labeled`, `unlabeled`), `pull_request_review` (`submitted`, `dismissed`), and `push` to `main`, passes `--ci-test-status` from `needs.build-and-test.result`, and evaluates risk policy via `verify-cli` + [`.github/scripts/risk-gate.mjs`](./.github/scripts/risk-gate.mjs):
+   - **Never overridable:** `Build & Test` failures, `verify-cli` runtime/config errors, or any secret-exposure / sensitive-file findings (`sec-inline-secret`, `sec-sensitive-file`, `category: "secrets"`).
+   - **Approval override (risk-only failures):** When `Build & Test` passes and zero secret findings exist, a repository maintainer (`write`/`maintain`/`admin` permission, or `OWNER`/`MEMBER`/`COLLABORATOR` fallback) can clear the risk gate either by submitting an **APPROVED** review on the current PR head commit SHA or by applying the `risk-accepted` label on a non-fork PR. Pushing a new commit, requesting changes, dismissing approval, or removing the label automatically re-evaluates the gate.
+
+To wire `Risk Verification` into an external repository's workflow, point `needs:` at your existing test job, check out the PR head ref (`refs/pull/<number>/head`) so `pull_request_review` checks out the PR commit rather than the default branch, and pass `--ci-test-status` from `needs.<your-test-job>.result`:
+
+```yaml
+jobs:
+  test:
+    # your existing build & test job (uploads .verify-test.log with if: always())
+    ...
+  risk-verification:
+    name: Risk Verification
+    needs: [test]
+    if: always() && !cancelled()
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.number && format('refs/pull/{0}/head', github.event.pull_request.number) || github.sha }}
+          fetch-depth: 0
+      # download test log (best-effort), run verify-cli --ci-test-status passed|failed,
+      # then evaluate approval override with .github/scripts/risk-gate.mjs
+```
+
 ### Programmatic API
 
 Embed the deterministic verification pipeline directly in Node.js / TypeScript tooling or GitHub Actions:
