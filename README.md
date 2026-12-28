@@ -151,28 +151,32 @@ Read-only roles are enforced both by execution mode and by a workspace mutation 
 ### Basic Workflow
 
 ```bash
-# 1. Check sandbox health and configured role models/timeouts
+# 1. Copy a provider config template to .sdlc/config.yaml (gitignored) and fill in model placeholders
+cp .sdlc/examples/claude.config.yaml .sdlc/config.yaml
+# Templates available: antigravity, claude, codex, grok, gemini-api
+
+# 2. Check sandbox health and configured agent models/timeouts
 pnpm staff doctor
 
-# 2. Authenticate once inside the isolated sandbox (shared across all 4 roles)
+# 3. Authenticate once inside the isolated sandbox (shared across all roles)
 pnpm staff auth
 
-# 3. Inspect available models
+# 4. Inspect available models
 pnpm staff models
 
-# 4. Start a gated 4-agent run
+# 5. Start a gated run
 pnpm staff start --goal "Add rate limiting to the API gateway"
 
-# 5. Resume a paused or interrupted run from its current stage
+# 6. Resume a paused or interrupted run from its current stage
 pnpm staff resume <run-id>
 
-# 6. Inspect run status, message bus, and audit log
+# 7. Inspect run status, message bus, and audit log
 pnpm staff status [run-id]
 ```
 
 ### Timeout Configuration
 
-Role timeouts are configurable in `.sdlc/staff.config.json` (`timeoutSeconds: 0` disables the timeout and waits until completion—recommended for long coding runs), via environment variables (`SDLC_STAFF_TIMEOUT_SECONDS`, `SDLC_EXECUTOR_TIMEOUT_SECONDS`), or per command:
+Role timeouts are configurable in `.sdlc/config.yaml` (or legacy `.sdlc/staff.config.json`, where `timeoutSeconds: 0` disables the timeout and waits until completion—recommended for long coding runs), via environment variables (`SDLC_STAFF_TIMEOUT_SECONDS`, `SDLC_EXECUTOR_TIMEOUT_SECONDS`), or per command:
 
 ```bash
 pnpm staff start --goal "..." --executor-timeout unlimited
@@ -200,7 +204,8 @@ packages/
   staff-orchestrator/  Sandboxed 4-agent SDLC orchestrator & sdlc-staff (@hro-kit/staff-orchestrator)
 docker/                Hardened container definition for Docker fallback mode
 docs/                  Setup and operational guides
-.sdlc/                 Local staff configuration and run artifacts
+.sdlc/
+  examples/            Provider config templates with model placeholders (Antigravity, Claude, Codex, Grok, Gemini API)
 ```
 
 ---

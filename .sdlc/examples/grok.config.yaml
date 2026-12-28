@@ -1,0 +1,71 @@
+# Example SDLC Staff configuration: xAI / Grok (OpenAI-Compatible API Gateway)
+#
+# Quick start:
+#   1. Copy this file to .sdlc/config.yaml (gitignored locally):
+#        cp .sdlc/examples/grok.config.yaml .sdlc/config.yaml
+#   2. Replace the <GROK_*> model placeholders below with current xAI Grok
+#      model IDs from https://docs.x.ai/docs/models
+#   3. Configure a single shared credential once:
+#        sbx secret set xai
+#      (or export XAI_API_KEY in your shell for local/Docker fallback)
+
+version: "2"
+projectName: "<PROJECT_NAME>"
+defaultWorkflow: pm-arch-exec
+defaultAutonomy: risk-gated
+
+sandbox:
+  # Default: Docker Sandboxes (sbx). Set to "docker" for standard Docker Engine
+  # fallback using docker/Dockerfile.agent.
+  provider: sbx
+  sandboxName: sdlc-staff-workspace
+  sbxKit: "docker.io/sbx/antigravity-kit:latest"
+  networkPolicy: balanced
+  dockerImage: "sdlc-staff-agent:local"
+  strictReadOnlyGuard: true
+
+auth:
+  mode: api-gateway
+  apiProvider: openai-compatible
+  apiBaseUrl: "https://api.x.ai/v1"
+  apiKeyEnvVar: XAI_API_KEY
+  sbxSecretName: xai
+
+# Replace placeholders with current xAI Grok model IDs.
+agents:
+  product-manager:
+    id: product-manager
+    model: "<GROK_REASONING_MODEL>"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  architect:
+    id: architect
+    model: "<GROK_REASONING_MODEL>"
+    reasoningEffort: xhigh
+    maxTurns: 20
+    timeoutSeconds: 2400
+  planner:
+    id: planner
+    model: "<GROK_REASONING_MODEL>"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  executor:
+    id: executor
+    model: "<GROK_CODING_MODEL>"
+    reasoningEffort: medium
+    maxTurns: 40
+    timeoutSeconds: 0
+  security-reviewer:
+    id: security-reviewer
+    model: "<GROK_REASONING_MODEL>"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200
+  qa-reviewer:
+    id: qa-reviewer
+    model: "<GROK_REASONING_MODEL>"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200
