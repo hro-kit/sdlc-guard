@@ -6,8 +6,12 @@ import {
   AuditLogEntrySchema,
   BUILTIN_OUTPUT_JSON_SCHEMAS,
   CheckpointStateSchema,
+  DEFAULT_INSTRUCTION_MAX_CHARS,
+  DEFAULT_WORKSPACE_INSTRUCTION_FILES,
   EvaluationReportSchema,
   EvaluationScenarioSchema,
+  FactoryConfigSchema,
+  FactoryContextConfigSchema,
   FactorySandboxConfigSchema,
   FanOutSpecSchema,
   GatePolicySchema,
@@ -358,5 +362,39 @@ describe('@hro-kit/schemas', () => {
     });
     assert.equal(fanOutWorktree.isolation, 'worktree');
     assert.equal(fanOutWorktree.maxConcurrency, 3);
+  });
+
+  it('validates FactoryContextConfigSchema defaults and custom instructionFiles overrides', () => {
+    const defaultCtx = FactoryContextConfigSchema.parse({});
+    assert.deepEqual(defaultCtx.instructionFiles, [...DEFAULT_WORKSPACE_INSTRUCTION_FILES]);
+    assert.equal(defaultCtx.maxInstructionChars, DEFAULT_INSTRUCTION_MAX_CHARS);
+
+    const defaultFactory = FactoryConfigSchema.parse({});
+    assert.deepEqual(defaultFactory.context.instructionFiles, ['AGENTS.md']);
+    assert.equal(defaultFactory.context.maxInstructionChars, 24_000);
+
+    const customFactory = FactoryConfigSchema.parse({
+      context: {
+        instructionFiles: ['AGENTS.md', 'docs/CONVENTIONS.md'],
+        maxInstructionChars: 16_384,
+      },
+    });
+    assert.deepEqual(customFactory.context.instructionFiles, [
+      'AGENTS.md',
+      'docs/CONVENTIONS.md',
+    ]);
+    assert.equal(customFactory.context.maxInstructionChars, 16_384);
+
+    const disabledCtx = FactoryContextConfigSchema.parse({
+      instructionFiles: [],
+    });
+    assert.deepEqual(disabledCtx.instructionFiles, []);
+
+    assert.throws(() =>
+      FactoryContextConfigSchema.parse({ maxInstructionChars: 0 })
+    );
+    assert.throws(() =>
+      FactoryContextConfigSchema.parse({ instructionFiles: [''] })
+    );
   });
 });

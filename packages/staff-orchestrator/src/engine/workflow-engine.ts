@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
+  DEFAULT_INSTRUCTION_MAX_CHARS,
+  DEFAULT_WORKSPACE_INSTRUCTION_FILES,
   LifecycleEventSchema,
   type AgentManifest,
   type AgentWorkflowNode,
@@ -71,6 +73,8 @@ export interface WorkflowEngineOptions {
   worktreeBaseDir?: string;
   authMode?: 'antigravity-oauth' | 'api-gateway';
   strictReadOnlyGuard?: boolean;
+  instructionFiles?: readonly string[];
+  maxInstructionChars?: number;
   drivers: DriverBundle;
   logger?: OrchestratorLogger;
 }
@@ -259,6 +263,8 @@ export class WorkflowEngine {
   readonly logger: OrchestratorLogger;
   private readonly authMode: 'antigravity-oauth' | 'api-gateway';
   private readonly strictReadOnlyGuard: boolean;
+  private readonly instructionFiles: readonly string[];
+  private readonly maxInstructionChars: number;
 
   constructor(options: WorkflowEngineOptions) {
     this.workspaceRoot = path.resolve(options.workspaceRoot);
@@ -277,6 +283,10 @@ export class WorkflowEngine {
     this.logger = options.logger ?? DEFAULT_LOGGER;
     this.authMode = options.authMode ?? 'antigravity-oauth';
     this.strictReadOnlyGuard = options.strictReadOnlyGuard ?? true;
+    this.instructionFiles =
+      options.instructionFiles ?? DEFAULT_WORKSPACE_INSTRUCTION_FILES;
+    this.maxInstructionChars =
+      options.maxInstructionChars ?? DEFAULT_INSTRUCTION_MAX_CHARS;
   }
 
   private async emitTelemetry(
@@ -828,6 +838,10 @@ export class WorkflowEngine {
         goal: checkpoint.goal,
         effectiveWorkspaceDir: this.effectiveWorkspaceDir,
         contextFiles: checkpoint.contextFiles,
+        instructionFiles: this.instructionFiles,
+        maxInstructionChars: this.maxInstructionChars,
+        driverNativelyLoadsWorkspaceInstructions:
+          driver.nativelyLoadsWorkspaceInstructions === true,
         upstreamArtifacts,
         messages: messagesSnapshot,
         ...(remediationFeedback !== undefined ? { remediationFeedback } : {}),
@@ -1075,6 +1089,10 @@ export class WorkflowEngine {
       goal: checkpoint.goal,
       effectiveWorkspaceDir: this.effectiveWorkspaceDir,
       contextFiles: checkpoint.contextFiles,
+      instructionFiles: this.instructionFiles,
+      maxInstructionChars: this.maxInstructionChars,
+      driverNativelyLoadsWorkspaceInstructions:
+        driver.nativelyLoadsWorkspaceInstructions === true,
       upstreamArtifacts,
       messages,
       ...(remediationFeedback !== undefined ? { remediationFeedback } : {}),
@@ -1416,6 +1434,10 @@ export class WorkflowEngine {
           goal: checkpoint.goal,
           effectiveWorkspaceDir: this.effectiveWorkspaceDir,
           contextFiles: checkpoint.contextFiles,
+          instructionFiles: this.instructionFiles,
+          maxInstructionChars: this.maxInstructionChars,
+          driverNativelyLoadsWorkspaceInstructions:
+            driver.nativelyLoadsWorkspaceInstructions === true,
           upstreamArtifacts,
           messages,
           activeSlice: slice,
@@ -1695,6 +1717,10 @@ export class WorkflowEngine {
           goal: checkpoint.goal,
           effectiveWorkspaceDir: worktree.worktreePath,
           contextFiles: checkpoint.contextFiles,
+          instructionFiles: this.instructionFiles,
+          maxInstructionChars: this.maxInstructionChars,
+          driverNativelyLoadsWorkspaceInstructions:
+            driver.nativelyLoadsWorkspaceInstructions === true,
           upstreamArtifacts,
           messages: messagesSnapshot,
           activeSlice: slice,

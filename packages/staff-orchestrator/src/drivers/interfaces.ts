@@ -65,6 +65,15 @@ export interface AgentInvokeResult {
 
 export interface AgentDriver {
   readonly id: string;
+  /**
+   * Whether the underlying driver/runtime natively discovers and loads target-workspace
+   * instruction files (e.g. `AGENTS.md` in Antigravity `agy`).
+   *
+   * When `true`, `WorkflowEngine` skips auto-injecting workspace instruction files into
+   * `userPrompt` to avoid double-injection while still honoring explicit `--context` files.
+   * Defaults to `false` when omitted so custom drivers receive auto-discovered instructions.
+   */
+  readonly nativelyLoadsWorkspaceInstructions?: boolean;
   invoke(request: AgentInvokeRequest): Promise<AgentInvokeResult>;
   listAvailableModels?(workspaceRoot: string): Promise<string>;
 }

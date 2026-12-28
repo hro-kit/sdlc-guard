@@ -135,6 +135,8 @@ export function createSoftwareFactory(
       : {}),
     authMode: environment.config.auth.mode,
     strictReadOnlyGuard: environment.config.sandbox.strictReadOnlyGuard,
+    instructionFiles: environment.config.context.instructionFiles,
+    maxInstructionChars: environment.config.context.maxInstructionChars,
     drivers,
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
   });
