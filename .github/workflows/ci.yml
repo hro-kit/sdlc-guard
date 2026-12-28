@@ -7,26 +7,39 @@ on:
   pull_request:
     branches:
       - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - unlabeled
+  pull_request_review:
+    types:
+      - submitted
+      - dismissed
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-and-verify:
-    name: Build, Test & Verify
+  build-and-test:
+    name: Build & Test
     runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'pull_request_review' ||
+      (github.event.pull_request.state == 'open' && github.event.pull_request.base.ref == 'main')
     permissions:
       contents: read
-      pull-requests: write
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.number && format('refs/pull/{0}/head', github.event.pull_request.number) || github.sha }}
           fetch-depth: 0
 
       - name: Setup pnpm
@@ -48,27 +61,90 @@ jobs:
         run: pnpm typecheck
 
       - name: Run test suite
-        id: tests
-        continue-on-error: true
+        shell: bash
         run: |
           set -o pipefail
           pnpm test 2>&1 | tee .verify-test.log
+
+      - name: Upload test log artifact
+        if: always() && hashFiles('.verify-test.log') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-and-test-log-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          path: .verify-test.log
+          retention-days: 1
+
+  risk-verification:
+    name: Risk Verification
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: >-
+      always() &&
+      !cancelled() &&
+      (github.event_name != 'pull_request_review' ||
+       (github.event.pull_request.state == 'open' && github.event.pull_request.base.ref == 'main'))
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.number && format('refs/pull/{0}/head', github.event.pull_request.number) || github.sha }}
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies (frozen lockfile & supply-chain policies)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build verification CLI
+        run: pnpm --filter @hro-kit/schemas build && pnpm --filter @hro-kit/cli build
+
+      - name: Download test log artifact (best-effort)
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: build-and-test-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .
 
       - name: Run SDLC Guard verification (verify-cli)
         id: verify
         continue-on-error: true
         shell: bash
+        env:
+          BUILD_AND_TEST_RESULT: ${{ needs.build-and-test.result }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
-          TEST_STATUS="passed"
-          if [ "${{ steps.tests.outcome }}" != "success" ]; then
-            TEST_STATUS="failed"
+          set -euo pipefail
+
+          TEST_STATUS="failed"
+          if [ "$BUILD_AND_TEST_RESULT" = "success" ]; then
+            TEST_STATUS="passed"
           fi
 
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
           BASE_ARGS=()
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE_ARGS=(--base "origin/${{ github.base_ref }}")
+          if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "pull_request_review" ]; then
+            if ! git rev-parse --verify --quiet "origin/${PR_BASE_REF}^{commit}" >/dev/null; then
+              git fetch --no-tags origin "refs/heads/${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
+            fi
+            BASE_ARGS=(--base "origin/${PR_BASE_REF}")
           else
-            BEFORE_SHA="${{ github.event.before }}"
             if [ -n "$BEFORE_SHA" ] && [[ ! "$BEFORE_SHA" =~ ^0+$ ]] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
               BASE_ARGS=(--base "$BEFORE_SHA")
             else
@@ -76,14 +152,77 @@ jobs:
             fi
           fi
 
+          TEST_LOG_ARGS=()
+          if [ -f .verify-test.log ]; then
+            TEST_LOG_ARGS=(--test-log-file .verify-test.log)
+          fi
+
+          set +e
           node packages/cli/dist/cli.js \
             "${BASE_ARGS[@]}" \
             --head HEAD \
+            --head-sha "$HEAD_SHA" \
             --ci-test-status "$TEST_STATUS" \
-            --test-log-file .verify-test.log \
+            "${TEST_LOG_ARGS[@]}" \
             --out verification-payload.json \
             --feedback-out .verify-feedback.json \
             --pretty
+          VERIFY_EXIT=$?
+          set -e
+
+          echo "exit_code=$VERIFY_EXIT" >> "$GITHUB_OUTPUT"
+          exit "$VERIFY_EXIT"
+
+      - name: Evaluate risk gate & approval override
+        id: gate
+        if: always()
+        uses: actions/github-script@v9
+        env:
+          BUILD_AND_TEST_RESULT: ${{ needs.build-and-test.result }}
+          VERIFY_EXIT_CODE: ${{ steps.verify.outputs.exit_code }}
+          HEAD_SHA: ${{ steps.verify.outputs.head_sha }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const { pathToFileURL } = require('node:url');
+
+            const { evaluateRiskGateFromGitHub } = await import(
+              pathToFileURL(path.resolve('.github/scripts/risk-gate.mjs')).href
+            );
+
+            const payload = fs.existsSync('verification-payload.json')
+              ? JSON.parse(fs.readFileSync('verification-payload.json', 'utf8'))
+              : null;
+
+            const rawExit = process.env.VERIFY_EXIT_CODE;
+            const verifyExitCode =
+              rawExit !== undefined && rawExit !== '' && !Number.isNaN(Number(rawExit))
+                ? Number(rawExit)
+                : null;
+
+            const decision = await evaluateRiskGateFromGitHub({
+              github,
+              context,
+              core,
+              buildAndTestResult: process.env.BUILD_AND_TEST_RESULT || 'unknown',
+              verifyExitCode,
+              payload,
+              headSha: process.env.HEAD_SHA || payload?.headSha || '',
+            });
+
+            fs.writeFileSync(
+              'gate-decision.json',
+              `${JSON.stringify(decision, null, 2)}\n`,
+              'utf8'
+            );
+
+            core.setOutput('passed', String(decision.passed));
+            core.setOutput('overridden', String(decision.overridden));
+            core.setOutput('can_override', String(decision.canOverride));
+            core.setOutput('status', decision.status);
+            core.setOutput('gate_status_label', decision.gateStatusLabel);
+            core.setOutput('reason', decision.reason);
 
       - name: Render verification summary
         if: always() && hashFiles('verification-payload.json') != ''
@@ -91,13 +230,14 @@ jobs:
         run: |
           node .github/scripts/render-verify-summary.mjs \
             verification-payload.json \
-            .verify-feedback.json > verify-summary.md
+            .verify-feedback.json \
+            gate-decision.json > verify-summary.md
           cat verify-summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post or update PR verification comment
         if: >-
           always() &&
-          github.event_name == 'pull_request' &&
+          (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') &&
           github.event.pull_request.head.repo.full_name == github.repository &&
           hashFiles('verify-summary.md') != ''
         uses: actions/github-script@v9
@@ -107,7 +247,8 @@ jobs:
             const body = fs.readFileSync('verify-summary.md', 'utf8');
             const marker = '<!-- sdlc-guard-verification-report -->';
             const { owner, repo } = context.repo;
-            const issue_number = context.issue.number;
+            const issue_number =
+              context.payload.pull_request?.number ?? context.issue.number;
 
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner,
@@ -138,17 +279,56 @@ jobs:
         if: always() && hashFiles('verification-payload.json') != ''
         uses: actions/upload-artifact@v7
         with:
-          name: sdlc-guard-verification-${{ github.run_number }}
+          name: sdlc-guard-verification-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           path: |
             verification-payload.json
             .verify-feedback.json
+            gate-decision.json
           retention-days: 14
 
-      - name: Enforce test and verification gates
-        if: steps.tests.outcome != 'success' || steps.verify.outcome != 'success'
+      - name: Enforce Risk Verification gate
+        if: always()
         shell: bash
+        env:
+          BUILD_AND_TEST_RESULT: ${{ needs.build-and-test.result }}
+          VERIFY_EXIT_CODE: ${{ steps.verify.outputs.exit_code }}
+          GATE_PASSED: ${{ steps.gate.outputs.passed }}
+          GATE_OVERRIDDEN: ${{ steps.gate.outputs.overridden }}
+          GATE_CAN_OVERRIDE: ${{ steps.gate.outputs.can_override }}
+          GATE_STATUS_LABEL: ${{ steps.gate.outputs.gate_status_label }}
+          GATE_REASON: ${{ steps.gate.outputs.reason }}
+          HEAD_SHA: ${{ steps.verify.outputs.head_sha }}
         run: |
-          echo "Tests outcome: ${{ steps.tests.outcome }}"
-          echo "Verify outcome: ${{ steps.verify.outcome }}"
+          echo "Build & Test result: ${BUILD_AND_TEST_RESULT}"
+          echo "verify-cli exit code: ${VERIFY_EXIT_CODE:-unavailable}"
+          echo "Gate status: ${GATE_STATUS_LABEL:-FAIL}"
+          echo "Gate reason: ${GATE_REASON:-Risk gate evaluation did not complete}"
+
+          if [ ! -f verify-summary.md ]; then
+            {
+              echo "## SDLC Guard Risk Verification"
+              echo ""
+              echo "- **Gate Status:** \`${GATE_STATUS_LABEL:-FAIL}\`"
+              echo "- **Build & Test:** \`${BUILD_AND_TEST_RESULT}\`"
+              echo "- **Reason:** ${GATE_REASON:-Risk gate evaluation did not complete.}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [ "$GATE_PASSED" = "true" ]; then
+            if [ "$GATE_OVERRIDDEN" = "true" ]; then
+              echo "Risk Verification gate PASSED via approval override."
+            else
+              echo "Risk Verification gate PASSED."
+            fi
+            exit 0
+          fi
+
+          if [ "$GATE_CAN_OVERRIDE" = "true" ]; then
+            echo ""
+            echo "How to clear this Risk Verification gate:"
+            echo "  1. Have a maintainer with write/maintain/admin permission submit an APPROVED review on commit ${HEAD_SHA:-HEAD}, OR"
+            echo "  2. Apply the 'risk-accepted' label to this pull request (non-fork PRs only)."
+          fi
+
           exit 1
