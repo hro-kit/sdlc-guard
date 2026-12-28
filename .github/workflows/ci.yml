@@ -139,6 +139,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: sdlc-guard-verification-${{ github.run_number }}
+          include-hidden-files: true
           path: |
             verification-payload.json
             .verify-feedback.json

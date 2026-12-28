@@ -80,14 +80,14 @@ export function deduplicateAndSortRiskFlags(
 
 /**
  * Deterministic overallRisk aggregation table (ADR-006):
- * - `'critical'`: any `'critical'` flag, OR >= 3 `'high'` flags spanning >= 2 distinct categories.
- * - `'high'`: any `'high'` flag, OR >= 3 `'medium'` flags spanning >= 2 distinct categories.
+ * - `'critical'`: any `'critical'` flag, OR >= 3 distinct `(filePath, category)` `'high'` findings spanning >= 2 distinct categories.
+ * - `'high'`: any `'high'` flag, OR >= 3 distinct `(filePath, category)` `'medium'` findings spanning >= 2 distinct categories.
  * - `'medium'`: any `'medium'` flag.
  * - `'low'`: otherwise.
  */
 export function computeOverallRisk(flags: readonly RiskFlag[]): RiskLevel {
-  let highCount = 0;
-  let mediumCount = 0;
+  const highFindings = new Set<string>();
+  const mediumFindings = new Set<string>();
   const highCategories = new Set<RiskFlag['category']>();
   const mediumCategories = new Set<RiskFlag['category']>();
 
@@ -96,24 +96,24 @@ export function computeOverallRisk(flags: readonly RiskFlag[]): RiskLevel {
       return 'critical';
     }
     if (flag.severity === 'high') {
-      highCount++;
+      highFindings.add(`${flag.filePath}\0${flag.category}`);
       highCategories.add(flag.category);
     } else if (flag.severity === 'medium') {
-      mediumCount++;
+      mediumFindings.add(`${flag.filePath}\0${flag.category}`);
       mediumCategories.add(flag.category);
     }
   }
 
-  if (highCount >= 3 && highCategories.size >= 2) {
+  if (highFindings.size >= 3 && highCategories.size >= 2) {
     return 'critical';
   }
-  if (highCount >= 1) {
+  if (highFindings.size >= 1) {
     return 'high';
   }
-  if (mediumCount >= 3 && mediumCategories.size >= 2) {
+  if (mediumFindings.size >= 3 && mediumCategories.size >= 2) {
     return 'high';
   }
-  if (mediumCount >= 1) {
+  if (mediumFindings.size >= 1) {
     return 'medium';
   }
   return 'low';

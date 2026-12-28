@@ -92,6 +92,48 @@ describe('TypeScript Syntactic AST Analyzer', () => {
     const commentSignals = registry.analyzeFile(commentOnlyDiff.files[0]!);
     assert.equal(commentSignals.length, 0);
   });
+
+  it('flags NODE_TLS_REJECT_UNAUTHORIZED assignments/properties without false-positiving on string checks or re-enabling TLS', () => {
+    const disableTlsDiff = parseUnifiedDiff(
+      [
+        'diff --git a/src/http/client.ts b/src/http/client.ts',
+        '--- a/src/http/client.ts',
+        '+++ b/src/http/client.ts',
+        '@@ -1,2 +1,4 @@',
+        ' export function initClient() {',
+        "+  process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';",
+        "+  return { env: { NODE_TLS_REJECT_UNAUTHORIZED: '0' } };",
+        ' }',
+      ].join('\n')
+    );
+    const disableSignals = registry.analyzeFile(disableTlsDiff.files[0]!);
+    assert.ok(
+      disableSignals.some(
+        (s) =>
+          s.ruleId === 'ast-ts-security-weakening' &&
+          s.severity === 'critical' &&
+          s.matchedSymbol === 'NODE_TLS_REJECT_UNAUTHORIZED'
+      )
+    );
+
+    const benignTlsDiff = parseUnifiedDiff(
+      [
+        'diff --git a/src/lint/tls-check.ts b/src/lint/tls-check.ts',
+        '--- a/src/lint/tls-check.ts',
+        '+++ b/src/lint/tls-check.ts',
+        '@@ -1,2 +1,5 @@',
+        " const TLS_ENV = 'NODE_TLS_REJECT_UNAUTHORIZED';",
+        "+const isForbidden = (name: string) => name === 'NODE_TLS_REJECT_UNAUTHORIZED';",
+        "+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';",
+        ' export { TLS_ENV, isForbidden };',
+      ].join('\n')
+    );
+    const benignSignals = registry.analyzeFile(benignTlsDiff.files[0]!);
+    assert.equal(
+      benignSignals.some((s) => s.ruleId === 'ast-ts-security-weakening'),
+      false
+    );
+  });
 });
 
 describe('Structural Analyzers (SQL/Prisma, Contracts, Polyglot Auth, Dependencies, Infra)', () => {

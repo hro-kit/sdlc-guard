@@ -111,7 +111,7 @@ const QUOTED_SECRET_ASSIGNMENT_RE =
   /(['"]?\b[A-Za-z0-9_]{0,64}(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|CLIENT_SECRET|ACCESS_KEY)[A-Za-z0-9_]{0,64}\b['"]?)(\s*[=:]\s*)(['"])(?!\[REDACTED\])([^'"\r\n]{6,})\3/gi;
 
 const UNQUOTED_SECRET_ASSIGNMENT_RE =
-  /\b([A-Za-z0-9_]{0,64}(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|CLIENT_SECRET|ACCESS_KEY)[A-Za-z0-9_]{0,64})(\s*[=:]\s*)(?!\[REDACTED\])([^\s'",;#{}[\]()]{6,})/gi;
+  /\b([A-Za-z0-9_]{0,64}(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|CLIENT_SECRET|ACCESS_KEY)[A-Za-z0-9_]{0,64})(\s*[=:]\s*)(?!\[REDACTED\])([^\s'",`;#{}[\]()]{6,})/gi;
 
 const NON_SECRET_VALUE_KEYWORDS: ReadonlySet<string> = new Set([
   'string',
@@ -195,8 +195,11 @@ function redactLineAssignments(line: string): string {
       if (nextChar === '(') {
         return full;
       }
-      // Avoid matching TypeScript type annotations like `authToken: AuthTokenType`
-      if (sep.includes(':') && /^[A-Z][A-Za-z0-9_]*$/.test(val)) {
+      // Avoid matching TypeScript type annotations like `authToken: AuthTokenType` or `ReadonlySet<string>`
+      if (
+        sep.includes(':') &&
+        /^[A-Z][A-Za-z0-9_]*(?:<[A-Za-z0-9_.,<>|&?]+>?)?(?:\[\])?$/.test(val)
+      ) {
         return full;
       }
       return `${keyPart}${sep}[REDACTED]`;

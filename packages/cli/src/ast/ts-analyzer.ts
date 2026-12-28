@@ -23,6 +23,7 @@ const TEST_FILE_GLOBS: readonly string[] = [
   '**/*.test.*',
   '**/*.spec.*',
   '**/__tests__/**',
+  '**/__fixtures__/**',
 ];
 
 const AUTH_IDENTIFIERS: ReadonlySet<string> = new Set([
@@ -290,6 +291,36 @@ function getPropertyNameText(
   return nameNode.getText(sf);
 }
 
+const TLS_ENV_VAR = 'NODE_TLS_REJECT_UNAUTHORIZED';
+
+function isExplicitlyEnablingTls(valText: string): boolean {
+  return (
+    valText === "'1'" ||
+    valText === '"1"' ||
+    valText === '1' ||
+    valText === 'true' ||
+    valText === "'true'" ||
+    valText === '"true"'
+  );
+}
+
+function isTlsEnvTarget(expr: ts.Expression): boolean {
+  if (ts.isIdentifier(expr)) {
+    return expr.text === TLS_ENV_VAR;
+  }
+  if (ts.isPropertyAccessExpression(expr)) {
+    return expr.name.text === TLS_ENV_VAR;
+  }
+  if (ts.isElementAccessExpression(expr)) {
+    return (
+      (ts.isStringLiteral(expr.argumentExpression) ||
+        ts.isNoSubstitutionTemplateLiteral(expr.argumentExpression)) &&
+      expr.argumentExpression.text === TLS_ENV_VAR
+    );
+  }
+  return false;
+}
+
 function countWeakeningConstructs(sf: ts.SourceFile): string[] {
   const findings: string[] = [];
 
@@ -315,6 +346,9 @@ function countWeakeningConstructs(sf: ts.SourceFile): string[] {
       }
       if (propName === 'dangerouslySetInnerHTML') {
         findings.push('dangerouslySetInnerHTML');
+      }
+      if (propName === TLS_ENV_VAR && !isExplicitlyEnablingTls(valText)) {
+        findings.push(TLS_ENV_VAR);
       }
     }
 
@@ -372,17 +406,14 @@ function countWeakeningConstructs(sf: ts.SourceFile): string[] {
     }
 
     if (
-      ts.isIdentifier(node) &&
-      node.text === 'NODE_TLS_REJECT_UNAUTHORIZED'
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      isTlsEnvTarget(node.left)
     ) {
-      findings.push('NODE_TLS_REJECT_UNAUTHORIZED');
-    }
-
-    if (
-      ts.isStringLiteral(node) &&
-      node.text === 'NODE_TLS_REJECT_UNAUTHORIZED'
-    ) {
-      findings.push('NODE_TLS_REJECT_UNAUTHORIZED');
+      const valText = normalizeWhitespace(node.right.getText(sf));
+      if (!isExplicitlyEnablingTls(valText)) {
+        findings.push(TLS_ENV_VAR);
+      }
     }
 
     ts.forEachChild(node, visit);
