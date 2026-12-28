@@ -24,6 +24,12 @@ import {
 } from '../sandbox/types.js';
 import { resolveConfinedFilePath } from '../validation/json-schema-validator.js';
 import type { RecordedInvocationWindow } from './types.js';
+import {
+  executePosixShellOnWindows,
+  extractPosixShellCommand,
+  isForbiddenAgentBinary,
+  parsePosixCommandList,
+} from './windows-shell.js';
 
 export const LOCAL_FIXTURE_SANDBOX_NAME = 'local-fixture-sandbox';
 
@@ -70,13 +76,36 @@ export class LocalFixtureSandbox implements SandboxProvider {
     options: SandboxExecOptions
   ): Promise<SandboxExecResult> {
     const joinedCmd = command.join(' ');
+    const posixShellScript = extractPosixShellCommand(command);
     if (
-      command[0] === 'agy' ||
+      isForbiddenAgentBinary(command[0]) ||
       joinedCmd.includes('sandbox-api-worker.js')
     ) {
       throw new Error(
         'Security violation: LocalFixtureSandbox refuses to execute live LLM agent binaries outside an isolated sbx/Docker sandbox.'
       );
+    }
+
+    if (posixShellScript !== undefined) {
+      const parsedCheck = parsePosixCommandList(posixShellScript);
+      if (parsedCheck.kind === 'parsed') {
+        for (const entry of parsedCheck.entries) {
+          for (const stage of entry.pipeline.commands) {
+            const firstWord = stage.argvWords[0];
+            if (
+              firstWord &&
+              firstWord.parts.every((p) => p.kind === 'lit') &&
+              isForbiddenAgentBinary(
+                firstWord.parts.map((p) => p.text).join('')
+              )
+            ) {
+              throw new Error(
+                'Security violation: LocalFixtureSandbox refuses to execute live LLM agent binaries outside an isolated sbx/Docker sandbox.'
+              );
+            }
+          }
+        }
+      }
     }
 
     const cwd =
@@ -90,22 +119,39 @@ export class LocalFixtureSandbox implements SandboxProvider {
           )
         : options.workspaceRoot;
 
-    const [bin, ...args] = command;
-    if (!bin) {
-      throw new Error('Empty command passed to LocalFixtureSandbox.exec');
-    }
-
     const childEnv: NodeJS.ProcessEnv = {
       ...process.env,
       ...(options.env ?? {}),
     };
     delete childEnv.NODE_TEST_CONTEXT;
 
-    return spawnCapture(bin, args, {
+    const timeoutMs = (options.timeoutSeconds ?? 60) * 1000;
+
+    if (process.platform === 'win32' && posixShellScript !== undefined) {
+      return executePosixShellOnWindows(posixShellScript, {
+        cwd,
+        confineRoot: cwd,
+        stdin: options.stdin,
+        env: childEnv,
+        timeoutMs,
+      });
+    }
+
+    const [bin, ...args] = command;
+    if (!bin) {
+      throw new Error('Empty command passed to LocalFixtureSandbox.exec');
+    }
+
+    const resolvedBin =
+      process.platform === 'win32' && (bin === 'node' || bin === 'node.exe')
+        ? process.execPath
+        : bin;
+
+    return spawnCapture(resolvedBin, args, {
       cwd,
       stdin: options.stdin,
       env: childEnv,
-      timeoutMs: (options.timeoutSeconds ?? 60) * 1000,
+      timeoutMs,
     });
   }
 
