@@ -27,7 +27,10 @@ import {
 import { StaffOrchestrator } from './orchestrator/engine.js';
 import { InteractiveTerminalGate } from './orchestrator/gate.js';
 import { createAgentRuntime } from './runtime/index.js';
-import { SBX_WINDOWS_INSTALL_INSTRUCTIONS } from './sandbox/index.js';
+import {
+  resolveDockerAuthVolumeName,
+  SBX_WINDOWS_INSTALL_INSTRUCTIONS,
+} from './sandbox/index.js';
 import { createSoftwareFactory } from './sdk.js';
 
 export interface StaffCliIo {
@@ -66,7 +69,11 @@ Commands:
   start --goal "<text>"           Start a composable workflow run (default: pm-arch-exec or config)
   resume <run-id>                 Resume a paused, awaiting_approval, or failed run from checkpoint
   status [run-id]                 List runs or inspect node/slice checkpoints, risk, messages & telemetry
-  destroy-sandbox                 Remove the local staff sandbox microVM/volume
+  destroy-sandbox [options]       Safely remove the workspace-scoped sandbox (requires --force)
+
+Sandbox Teardown Options (sdlc-staff destroy-sandbox):
+  --force                         Required explicit confirmation before destructive teardown
+  --include-auth                  Also remove shared Docker auth volume (requires --force)
 
 Orchestration Options:
   --workflow <id>                 Select workflow graph (e.g. pm-arch-exec, quick-fix, feature-factory, legacy-4-stage)
@@ -279,7 +286,11 @@ export async function runStaffCli(
         let detail = '';
         if (n.kind === 'agent') {
           detail = `agent=${n.agentId}${
-            n.fanOut ? ` fanOut=${n.fanOut.sourceNodeId}.${n.fanOut.field}` : ''
+            n.fanOut
+              ? ` fanOut=${n.fanOut.sourceNodeId}.${n.fanOut.field}${
+                  n.fanOut.isolation ? `(${n.fanOut.isolation})` : ''
+                }`
+              : ''
           }`;
         } else if (n.kind === 'verify') {
           detail = `verifier=${n.verifier}${
@@ -319,7 +330,18 @@ export async function runStaffCli(
   if (command === 'doctor') {
     const health = await factory.drivers.sandbox.checkHealth(workspaceRoot);
     const cfg = factory.environment.config;
+    const effectiveSandboxName =
+      factory.drivers.sandbox.resolveSandboxName?.(workspaceRoot) ??
+      cfg.sandbox.sandboxName;
     io.writeStdout(`\nSandbox Provider: ${health.provider}\n`);
+    io.writeStdout(
+      `Sandbox Name:     ${effectiveSandboxName} (strategy=${cfg.sandbox.sandboxNameStrategy})\n`
+    );
+    if (cfg.sandbox.provider === 'docker') {
+      io.writeStdout(
+        `Docker Auth Vol:  ${resolveDockerAuthVolumeName(cfg.sandbox)}\n`
+      );
+    }
     io.writeStdout(`Auth Mode:        ${cfg.auth.mode}\n`);
     io.writeStdout(
       `Config Source:    ${
@@ -391,9 +413,12 @@ export async function runStaffCli(
       return 1;
     }
 
+    const effectiveSandboxName =
+      factory.drivers.sandbox.resolveSandboxName?.(workspaceRoot) ??
+      factory.environment.config.sandbox.sandboxName;
     io.writeStdout(
       [
-        `\nLaunching isolated sbx sandbox "${factory.environment.config.sandbox.sandboxName}" for ONE-TIME Google OAuth login.`,
+        `\nLaunching isolated sbx sandbox "${effectiveSandboxName}" for ONE-TIME Google OAuth login.`,
         '1. If sbx prompts for an optional "google" API key, choose SKIP to use your Gemini Pro OAuth subscription.',
         '2. Complete the Google sign-in URL in your browser and paste the callback URL back here.',
         '3. Once Antigravity is authenticated, exit (/exit). All built-in and custom agents will share this single session!\n',
@@ -417,9 +442,48 @@ export async function runStaffCli(
   }
 
   if (command === 'destroy-sandbox') {
-    await factory.drivers.sandbox.destroy();
+    const force = flags.force !== undefined;
+    const includeAuth = flags['include-auth'] !== undefined;
+    const sandboxCfg = factory.environment.config.sandbox;
+    const effectiveSandboxName =
+      factory.drivers.sandbox.resolveSandboxName?.(workspaceRoot) ??
+      sandboxCfg.sandboxName;
+    const authVolumeName = resolveDockerAuthVolumeName(sandboxCfg);
+
+    if (!force) {
+      const authNote =
+        sandboxCfg.provider === 'docker'
+          ? includeAuth
+            ? `Shared Docker auth volume "${authVolumeName}" WILL ALSO be removed (affects all worktrees sharing this volume).`
+            : `Shared Docker auth volume "${authVolumeName}" will be PRESERVED (pass --include-auth --force to also remove it).`
+          : sandboxCfg.sandboxNameStrategy === 'per-workspace'
+            ? `Only workspace-scoped sbx microVM "${effectiveSandboxName}" will be removed (other worktrees' sandboxes and global sbx secrets are preserved).`
+            : `Static sbx sandbox "${effectiveSandboxName}" may be shared across multiple worktrees/sessions!`;
+
+      io.writeStderr(
+        [
+          `Refusing destructive sandbox teardown without explicit --force confirmation.`,
+          `  Provider:       ${sandboxCfg.provider}`,
+          `  Strategy:       ${sandboxCfg.sandboxNameStrategy}`,
+          `  Workspace:      ${workspaceRoot}`,
+          `  Target Sandbox: ${effectiveSandboxName}`,
+          `  Auth Impact:    ${authNote}`,
+          `To proceed:`,
+          includeAuth
+            ? `  sdlc-staff destroy-sandbox --include-auth --force`
+            : `  sdlc-staff destroy-sandbox --force`,
+        ].join('\n') + '\n'
+      );
+      return 1;
+    }
+
+    const res = await factory.drivers.sandbox.destroy({
+      workspaceRoot,
+      includeAuth,
+      force: true,
+    });
     io.writeStdout(
-      `Removed sandbox "${factory.environment.config.sandbox.sandboxName}".\n`
+      `${res?.message ?? `Removed sandbox "${effectiveSandboxName}".`}\n`
     );
     return 0;
   }

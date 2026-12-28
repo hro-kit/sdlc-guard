@@ -38,6 +38,14 @@ import {
   type WorkspaceSnapshot,
 } from '../sandbox/workspace-guard.js';
 import {
+  applyWorktreeChangesBatch,
+  createEphemeralWorktree,
+  isGitRepositoryWithHead,
+  syncSchemaFileToWorktree,
+  type EphemeralWorktree,
+  type WorktreeMergeBatchInput,
+} from '../sandbox/worktree-manager.js';
+import {
   resolveOutputJsonSchema,
   validateOutputContractPayload,
 } from '../validation/json-schema-validator.js';
@@ -60,6 +68,7 @@ const DEFAULT_LOGGER: OrchestratorLogger = {
 export interface WorkflowEngineOptions {
   workspaceRoot: string;
   workingSubdir?: string;
+  worktreeBaseDir?: string;
   authMode?: 'antigravity-oauth' | 'api-gateway';
   strictReadOnlyGuard?: boolean;
   drivers: DriverBundle;
@@ -143,6 +152,55 @@ function sortWorkSlicesTopologically(slices: readonly WorkSlice[]): WorkSlice[] 
   return ordered;
 }
 
+/**
+ * Partitions topologically-ordered `workSlices` into deterministic execution waves:
+ * - Every slice's `dependsOn` prerequisites complete in an earlier wave.
+ * - Slices within the same wave are guaranteed to have pairwise disjoint `allowedWriteGlobs`.
+ * - Each wave contains at most `maxWaveWidth` slices.
+ */
+export function partitionWorkSlicesIntoWaves(
+  orderedSlices: readonly WorkSlice[],
+  maxWaveWidth: number
+): WorkSlice[][] {
+  const cap = Math.max(1, maxWaveWidth);
+  const remaining = [...orderedSlices];
+  const completed = new Set<string>();
+  const waves: WorkSlice[][] = [];
+
+  while (remaining.length > 0) {
+    const ready = remaining.filter((s) =>
+      s.dependsOn.every((dep) => completed.has(dep))
+    );
+    if (ready.length === 0) {
+      throw new Error('Unable to schedule remaining workSlices due to unmet dependencies.');
+    }
+
+    const wave: WorkSlice[] = [];
+    for (const candidate of ready) {
+      if (wave.length >= cap) break;
+      if (
+        wave.length === 0 ||
+        detectOverlappingWorkSlices([...wave, candidate]).length === 0
+      ) {
+        wave.push(candidate);
+      }
+    }
+
+    const waveIds = new Set(wave.map((s) => s.id));
+    for (let i = remaining.length - 1; i >= 0; i--) {
+      if (waveIds.has(remaining[i]!.id)) {
+        remaining.splice(i, 1);
+      }
+    }
+    for (const id of waveIds) {
+      completed.add(id);
+    }
+    waves.push(wave);
+  }
+
+  return waves;
+}
+
 function mergeSliceExecutionReports(reports: readonly ExecutionReport[]): ExecutionReport {
   let maxRisk: RiskLevel = 'low';
   const completedTaskIds: string[] = [];
@@ -196,6 +254,7 @@ export class WorkflowEngine {
   readonly workspaceRoot: string;
   readonly workingSubdir?: string;
   readonly effectiveWorkspaceDir: string;
+  readonly worktreeBaseDir?: string;
   readonly drivers: DriverBundle;
   readonly logger: OrchestratorLogger;
   private readonly authMode: 'antigravity-oauth' | 'api-gateway';
@@ -213,6 +272,7 @@ export class WorkflowEngine {
     } else {
       this.effectiveWorkspaceDir = this.workspaceRoot;
     }
+    this.worktreeBaseDir = options.worktreeBaseDir;
     this.drivers = options.drivers;
     this.logger = options.logger ?? DEFAULT_LOGGER;
     this.authMode = options.authMode ?? 'antigravity-oauth';
@@ -1236,190 +1296,254 @@ export class WorkflowEngine {
       this.effectiveWorkspaceDir
     );
 
-    const slicePayloads: unknown[] = [];
+    const slicePayloadsById = new Map<string, unknown>();
     let totalDurationMs = 0;
 
-    for (const slice of orderedSlices) {
-      const scp = ncp.slices[slice.id]!;
-      if (
-        scp.status === 'approved' &&
-        !revisionFeedback &&
-        !remediationFeedback
-      ) {
-        const cached = await this.drivers.checkpointStore.loadNodeArtifactJson<unknown>(
-          checkpoint.runId,
-          node.id,
-          slice.id
-        );
-        if (cached !== undefined) {
-          slicePayloads.push(cached);
-          continue;
+    const effectiveMaxConcurrency = Math.max(
+      1,
+      Math.min(
+        node.fanOut?.maxConcurrency ?? workflow.maxConcurrency,
+        workflow.maxConcurrency
+      )
+    );
+    const waves = partitionWorkSlicesIntoWaves(
+      orderedSlices,
+      effectiveMaxConcurrency
+    );
+    const isolationMode = node.fanOut?.isolation;
+
+    for (const wave of waves) {
+      const pendingWaveSlices: WorkSlice[] = [];
+      for (const slice of wave) {
+        const scp = ncp.slices[slice.id]!;
+        if (
+          scp.status === 'approved' &&
+          !revisionFeedback &&
+          !remediationFeedback
+        ) {
+          const cached =
+            await this.drivers.checkpointStore.loadNodeArtifactJson<unknown>(
+              checkpoint.runId,
+              node.id,
+              slice.id
+            );
+          if (cached !== undefined) {
+            slicePayloadsById.set(slice.id, cached);
+            continue;
+          }
         }
+        pendingWaveSlices.push(slice);
       }
 
-      scp.status = 'running';
-      scp.attempt += 1;
-      scp.startedAt = new Date().toISOString();
-      scp.lastError = undefined;
-      await this.drivers.checkpointStore.saveCheckpoint(checkpoint);
+      if (pendingWaveSlices.length === 0) {
+        continue;
+      }
 
-      await this.emitTelemetry({
-        type: 'node.started',
-        runId: checkpoint.runId,
-        workflowId: workflow.id,
-        nodeId: node.id,
-        sliceId: slice.id,
-        agentId: agent.id,
-        driver: driver.id,
-        model: agent.model || 'default',
-        attempt: scp.attempt,
-        remediationCount: ncp.remediationCount,
-      });
+      const useWorktrees =
+        isolationMode === 'worktree'
+          ? true
+          : isolationMode === 'shared'
+            ? false
+            : pendingWaveSlices.length >= 2 &&
+              (await isGitRepositoryWithHead(this.effectiveWorkspaceDir));
 
-      this.logger.info(
-        `\n[${agent.displayName} (${node.id} :: slice ${slice.id})] Implementing "${slice.title}" (writeScope=${slice.allowedWriteGlobs.join(', ')})...`
-      );
-
-      const beforeSnap = await captureWorkspaceSnapshot(this.effectiveWorkspaceDir);
-      const schemaRelPath = await this.drivers.checkpointStore.writeNodeSchemaFile(
-        checkpoint.runId,
-        node.id,
-        jsonSchema,
-        slice.id
-      );
-      const messages = await this.drivers.checkpointStore.listMessages(
-        checkpoint.runId
-      );
-
-      const userPrompt = buildAgentNodeUserPrompt({
-        nodeId: node.id,
-        agent,
-        goal: checkpoint.goal,
-        effectiveWorkspaceDir: this.effectiveWorkspaceDir,
-        contextFiles: checkpoint.contextFiles,
-        upstreamArtifacts,
-        messages,
-        activeSlice: slice,
-        ...(remediationFeedback !== undefined ? { remediationFeedback } : {}),
-        ...(revisionFeedback !== undefined ? { revisionFeedback } : {}),
-      });
-
-      try {
-        const invokeRes = await driver.invoke({
-          runId: checkpoint.runId,
-          workflowId: workflow.id,
-          nodeId: node.id,
-          sliceId: slice.id,
-          attempt: scp.attempt,
+      if (useWorktrees) {
+        const waveOk = await this.executeWorktreeSliceWave({
+          checkpoint,
+          workflow,
+          node,
           agent,
-          workspaceRoot: this.workspaceRoot,
-          ...(this.workingSubdir !== undefined
-            ? { workingSubdir: this.workingSubdir }
-            : {}),
-          systemPrompt: agent.systemPrompt ?? '',
-          userPrompt,
-          schemaRelativePath: schemaRelPath,
+          driver,
+          waveSlices: pendingWaveSlices,
+          upstreamArtifacts,
           jsonSchema,
+          revisionFeedback,
+          remediationFeedback,
+          slicePayloadsById,
+          onDuration: (ms) => {
+            totalDurationMs += ms;
+          },
         });
-
-        const afterSnap = await captureWorkspaceSnapshot(
-          this.effectiveWorkspaceDir
-        );
-        const guard = evaluateMutationGuard({
-          before: beforeSnap,
-          after: afterSnap,
-          canMutateWorkspace: agent.canMutateWorkspace,
-          agentAllowedWriteGlobs: agent.allowedWriteGlobs,
-          sliceAllowedWriteGlobs: slice.allowedWriteGlobs,
-          strictReadOnlyGuard: this.strictReadOnlyGuard,
-        });
-
-        if (!guard.ok) {
-          scp.status = 'failed';
-          scp.lastError = guard.reason;
-          return this.failWithGuardViolation(
-            checkpoint,
-            workflow,
-            node.id,
-            slice.id,
-            guard.violatedPaths,
-            guard.reason ?? 'WorkSlice write-scope violation',
-            afterSnap
-          );
+        if (!waveOk) {
+          return false;
         }
+        continue;
+      }
 
-        const validated = validateOutputContractPayload(
-          agent.output,
-          invokeRes.parsedJson,
-          invokeRes.rawOutput,
-          this.effectiveWorkspaceDir
-        );
-        const md = renderAgentArtifactMarkdown(
-          agent.output,
-          `${agent.displayName} [${slice.id}]`,
-          validated
-        );
-        const saved = await this.drivers.checkpointStore.saveNodeArtifact(
-          checkpoint.runId,
-          node.id,
-          validated,
-          md,
-          slice.id
-        );
-
-        scp.status = 'approved';
-        scp.completedAt = new Date().toISOString();
-        scp.durationMs = invokeRes.durationMs;
-        scp.artifactJsonPath = saved.jsonPath;
-        scp.artifactMarkdownPath = saved.markdownPath;
-        scp.artifactHash = saved.hash;
-        ncp.driverUsed = invokeRes.driverId;
-        ncp.modelUsed = invokeRes.modelUsed;
-        totalDurationMs += invokeRes.durationMs;
+      // Sequential shared-tree execution
+      for (const slice of pendingWaveSlices) {
+        const scp = ncp.slices[slice.id]!;
+        scp.status = 'running';
+        scp.attempt += 1;
+        scp.startedAt = new Date().toISOString();
+        scp.lastError = undefined;
         await this.drivers.checkpointStore.saveCheckpoint(checkpoint);
 
-        slicePayloads.push(validated);
-
         await this.emitTelemetry({
-          type: 'node.completed',
+          type: 'node.started',
           runId: checkpoint.runId,
           workflowId: workflow.id,
           nodeId: node.id,
           sliceId: slice.id,
           agentId: agent.id,
-          driver: invokeRes.driverId,
-          model: invokeRes.modelUsed,
-          durationMs: invokeRes.durationMs,
-          ...(invokeRes.tokenUsage !== undefined
-            ? { tokenUsage: invokeRes.tokenUsage }
-            : {}),
-          ...(invokeRes.estimatedCostUsd !== undefined
-            ? { estimatedCostUsd: invokeRes.estimatedCostUsd }
-            : {}),
+          driver: driver.id,
+          model: agent.model || 'default',
           attempt: scp.attempt,
           remediationCount: ncp.remediationCount,
-          artifactHash: saved.hash,
         });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        scp.status = 'failed';
-        scp.lastError = msg;
-        ncp.status = 'failed';
-        ncp.lastError = msg;
-        checkpoint.status = 'failed';
-        await this.drivers.checkpointStore.saveCheckpoint(checkpoint);
-        await this.emitTelemetry({
-          type: 'run.completed',
-          runId: checkpoint.runId,
-          workflowId: workflow.id,
+
+        this.logger.info(
+          `\n[${agent.displayName} (${node.id} :: slice ${slice.id})] Implementing "${slice.title}" (writeScope=${slice.allowedWriteGlobs.join(', ')})...`
+        );
+
+        const beforeSnap = await captureWorkspaceSnapshot(
+          this.effectiveWorkspaceDir
+        );
+        const schemaRelPath =
+          await this.drivers.checkpointStore.writeNodeSchemaFile(
+            checkpoint.runId,
+            node.id,
+            jsonSchema,
+            slice.id
+          );
+        const messages = await this.drivers.checkpointStore.listMessages(
+          checkpoint.runId
+        );
+
+        const userPrompt = buildAgentNodeUserPrompt({
           nodeId: node.id,
-          sliceId: slice.id,
-          status: 'failed',
-          rationale: msg,
+          agent,
+          goal: checkpoint.goal,
+          effectiveWorkspaceDir: this.effectiveWorkspaceDir,
+          contextFiles: checkpoint.contextFiles,
+          upstreamArtifacts,
+          messages,
+          activeSlice: slice,
+          ...(remediationFeedback !== undefined ? { remediationFeedback } : {}),
+          ...(revisionFeedback !== undefined ? { revisionFeedback } : {}),
         });
-        return false;
+
+        try {
+          const invokeRes = await driver.invoke({
+            runId: checkpoint.runId,
+            workflowId: workflow.id,
+            nodeId: node.id,
+            sliceId: slice.id,
+            attempt: scp.attempt,
+            agent,
+            workspaceRoot: this.workspaceRoot,
+            ...(this.workingSubdir !== undefined
+              ? { workingSubdir: this.workingSubdir }
+              : {}),
+            systemPrompt: agent.systemPrompt ?? '',
+            userPrompt,
+            schemaRelativePath: schemaRelPath,
+            jsonSchema,
+          });
+
+          const afterSnap = await captureWorkspaceSnapshot(
+            this.effectiveWorkspaceDir
+          );
+          const guard = evaluateMutationGuard({
+            before: beforeSnap,
+            after: afterSnap,
+            canMutateWorkspace: agent.canMutateWorkspace,
+            agentAllowedWriteGlobs: agent.allowedWriteGlobs,
+            sliceAllowedWriteGlobs: slice.allowedWriteGlobs,
+            strictReadOnlyGuard: this.strictReadOnlyGuard,
+          });
+
+          if (!guard.ok) {
+            scp.status = 'failed';
+            scp.lastError = guard.reason;
+            return this.failWithGuardViolation(
+              checkpoint,
+              workflow,
+              node.id,
+              slice.id,
+              guard.violatedPaths,
+              guard.reason ?? 'WorkSlice write-scope violation',
+              afterSnap
+            );
+          }
+
+          const validated = validateOutputContractPayload(
+            agent.output,
+            invokeRes.parsedJson,
+            invokeRes.rawOutput,
+            this.effectiveWorkspaceDir
+          );
+          const md = renderAgentArtifactMarkdown(
+            agent.output,
+            `${agent.displayName} [${slice.id}]`,
+            validated
+          );
+          const saved = await this.drivers.checkpointStore.saveNodeArtifact(
+            checkpoint.runId,
+            node.id,
+            validated,
+            md,
+            slice.id
+          );
+
+          scp.status = 'approved';
+          scp.completedAt = new Date().toISOString();
+          scp.durationMs = invokeRes.durationMs;
+          scp.artifactJsonPath = saved.jsonPath;
+          scp.artifactMarkdownPath = saved.markdownPath;
+          scp.artifactHash = saved.hash;
+          ncp.driverUsed = invokeRes.driverId;
+          ncp.modelUsed = invokeRes.modelUsed;
+          totalDurationMs += invokeRes.durationMs;
+          await this.drivers.checkpointStore.saveCheckpoint(checkpoint);
+
+          slicePayloadsById.set(slice.id, validated);
+
+          await this.emitTelemetry({
+            type: 'node.completed',
+            runId: checkpoint.runId,
+            workflowId: workflow.id,
+            nodeId: node.id,
+            sliceId: slice.id,
+            agentId: agent.id,
+            driver: invokeRes.driverId,
+            model: invokeRes.modelUsed,
+            durationMs: invokeRes.durationMs,
+            ...(invokeRes.tokenUsage !== undefined
+              ? { tokenUsage: invokeRes.tokenUsage }
+              : {}),
+            ...(invokeRes.estimatedCostUsd !== undefined
+              ? { estimatedCostUsd: invokeRes.estimatedCostUsd }
+              : {}),
+            attempt: scp.attempt,
+            remediationCount: ncp.remediationCount,
+            artifactHash: saved.hash,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          scp.status = 'failed';
+          scp.lastError = msg;
+          ncp.status = 'failed';
+          ncp.lastError = msg;
+          checkpoint.status = 'failed';
+          await this.drivers.checkpointStore.saveCheckpoint(checkpoint);
+          await this.emitTelemetry({
+            type: 'run.completed',
+            runId: checkpoint.runId,
+            workflowId: workflow.id,
+            nodeId: node.id,
+            sliceId: slice.id,
+            status: 'failed',
+            rationale: msg,
+          });
+          return false;
+        }
       }
     }
+
+    const slicePayloads = orderedSlices
+      .map((s) => slicePayloadsById.get(s.id))
+      .filter((p) => p !== undefined);
 
     // Aggregate fan-in artifact across all slices
     const aggregated =
@@ -1467,6 +1591,353 @@ export class WorkflowEngine {
       artifact: aggregated,
       pendingRevisions,
     });
+  }
+
+  private async executeWorktreeSliceWave(params: {
+    checkpoint: CheckpointState;
+    workflow: WorkflowGraphIR;
+    node: AgentWorkflowNode;
+    agent: AgentManifest;
+    driver: AgentDriver;
+    waveSlices: readonly WorkSlice[];
+    upstreamArtifacts: UpstreamArtifactInput[];
+    jsonSchema: Record<string, unknown>;
+    revisionFeedback?: string;
+    remediationFeedback?: PendingRemediationContext;
+    slicePayloadsById: Map<string, unknown>;
+    onDuration: (durationMs: number) => void;
+  }): Promise<boolean> {
+    const {
+      checkpoint,
+      workflow,
+      node,
+      agent,
+      driver,
+      waveSlices,
+      upstreamArtifacts,
+      jsonSchema,
+      revisionFeedback,
+      remediationFeedback,
+      slicePayloadsById,
+      onDuration,
+    } = params;
+
+    const ncp = checkpoint.nodes[node.id]!;
+    const sliceIdsLabel = waveSlices.map((s) => s.id).join(', ');
+    this.logger.info(
+      `\n[${agent.displayName} (${node.id} :: isolated worktree wave)] Running [${sliceIdsLabel}] in ephemeral Git worktrees...`
+    );
+
+    for (const slice of waveSlices) {
+      const scp = ncp.slices![slice.id]!;
+      scp.status = 'running';
+      scp.attempt += 1;
+      scp.startedAt = new Date().toISOString();
+      scp.lastError = undefined;
+    }
+    await this.drivers.checkpointStore.saveCheckpoint(checkpoint);
+
+    const messagesSnapshot = await this.drivers.checkpointStore.listMessages(
+      checkpoint.runId
+    );
+    const createdWorktrees: EphemeralWorktree[] = [];
+
+    try {
+      const prepared: Array<{
+        slice: WorkSlice;
+        worktree: EphemeralWorktree;
+        schemaRelPath: string;
+        userPrompt: string;
+      }> = [];
+
+      for (const slice of waveSlices) {
+        const scp = ncp.slices![slice.id]!;
+        await this.emitTelemetry({
+          type: 'node.started',
+          runId: checkpoint.runId,
+          workflowId: workflow.id,
+          nodeId: node.id,
+          sliceId: slice.id,
+          agentId: agent.id,
+          driver: driver.id,
+          model: agent.model || 'default',
+          attempt: scp.attempt,
+          remediationCount: ncp.remediationCount,
+        });
+
+        const schemaRelPath =
+          await this.drivers.checkpointStore.writeNodeSchemaFile(
+            checkpoint.runId,
+            node.id,
+            jsonSchema,
+            slice.id
+          );
+
+        const worktree = await createEphemeralWorktree({
+          repoRoot: this.effectiveWorkspaceDir,
+          label: `${node.id}-${slice.id}`,
+          ...(this.worktreeBaseDir !== undefined
+            ? { baseDir: this.worktreeBaseDir }
+            : {}),
+        });
+        createdWorktrees.push(worktree);
+
+        syncSchemaFileToWorktree(
+          this.effectiveWorkspaceDir,
+          worktree.worktreePath,
+          schemaRelPath,
+          jsonSchema
+        );
+
+        const userPrompt = buildAgentNodeUserPrompt({
+          nodeId: node.id,
+          agent,
+          goal: checkpoint.goal,
+          effectiveWorkspaceDir: worktree.worktreePath,
+          contextFiles: checkpoint.contextFiles,
+          upstreamArtifacts,
+          messages: messagesSnapshot,
+          activeSlice: slice,
+          ...(remediationFeedback !== undefined ? { remediationFeedback } : {}),
+          ...(revisionFeedback !== undefined ? { revisionFeedback } : {}),
+        });
+
+        prepared.push({ slice, worktree, schemaRelPath, userPrompt });
+      }
+
+      type SliceExecOutcome =
+        | {
+            kind: 'ok';
+            slice: WorkSlice;
+            worktree: EphemeralWorktree;
+            afterSnap: WorkspaceSnapshot;
+            invokeRes: Awaited<ReturnType<AgentDriver['invoke']>>;
+            validated: unknown;
+            md: string;
+          }
+        | {
+            kind: 'guard_violation';
+            slice: WorkSlice;
+            afterSnap: WorkspaceSnapshot;
+            violatedPaths: string[];
+            reason: string;
+          }
+        | {
+            kind: 'error';
+            slice: WorkSlice;
+            errorMessage: string;
+          };
+
+      const runOneSlice = async (
+        entry: (typeof prepared)[number]
+      ): Promise<SliceExecOutcome> => {
+        const { slice, worktree, schemaRelPath, userPrompt } = entry;
+        const scp = ncp.slices![slice.id]!;
+        try {
+          const invokeRes = await driver.invoke({
+            runId: checkpoint.runId,
+            workflowId: workflow.id,
+            nodeId: node.id,
+            sliceId: slice.id,
+            attempt: scp.attempt,
+            agent,
+            workspaceRoot: worktree.worktreePath,
+            systemPrompt: agent.systemPrompt ?? '',
+            userPrompt,
+            schemaRelativePath: schemaRelPath,
+            jsonSchema,
+          });
+
+          const afterSnap = await captureWorkspaceSnapshot(worktree.worktreePath);
+          const guard = evaluateMutationGuard({
+            before: worktree.initialSnapshot,
+            after: afterSnap,
+            canMutateWorkspace: agent.canMutateWorkspace,
+            agentAllowedWriteGlobs: agent.allowedWriteGlobs,
+            sliceAllowedWriteGlobs: slice.allowedWriteGlobs,
+            strictReadOnlyGuard: this.strictReadOnlyGuard,
+          });
+
+          if (!guard.ok) {
+            return {
+              kind: 'guard_violation',
+              slice,
+              afterSnap,
+              violatedPaths: guard.violatedPaths,
+              reason: guard.reason ?? 'WorkSlice write-scope violation',
+            };
+          }
+
+          const validated = validateOutputContractPayload(
+            agent.output,
+            invokeRes.parsedJson,
+            invokeRes.rawOutput,
+            worktree.worktreePath
+          );
+          const md = renderAgentArtifactMarkdown(
+            agent.output,
+            `${agent.displayName} [${slice.id}]`,
+            validated
+          );
+
+          return {
+            kind: 'ok',
+            slice,
+            worktree,
+            afterSnap,
+            invokeRes,
+            validated,
+            md,
+          };
+        } catch (err) {
+          return {
+            kind: 'error',
+            slice,
+            errorMessage: err instanceof Error ? err.message : String(err),
+          };
+        }
+      };
+
+      const outcomes: SliceExecOutcome[] = await Promise.all(
+        prepared.map((entry) => runOneSlice(entry))
+      );
+
+      // Fail fast on guard violations BEFORE merging anything back into the primary workspace
+      const firstGuardViolation = outcomes.find(
+        (o): o is Extract<SliceExecOutcome, { kind: 'guard_violation' }> =>
+          o.kind === 'guard_violation'
+      );
+      if (firstGuardViolation) {
+        const scp = ncp.slices![firstGuardViolation.slice.id]!;
+        scp.status = 'failed';
+        scp.lastError = firstGuardViolation.reason;
+        return this.failWithGuardViolation(
+          checkpoint,
+          workflow,
+          node.id,
+          firstGuardViolation.slice.id,
+          firstGuardViolation.violatedPaths,
+          firstGuardViolation.reason,
+          firstGuardViolation.afterSnap
+        );
+      }
+
+      // Fail fast on execution/validation errors BEFORE merging anything back
+      const firstError = outcomes.find(
+        (o): o is Extract<SliceExecOutcome, { kind: 'error' }> =>
+          o.kind === 'error'
+      );
+      if (firstError) {
+        for (const o of outcomes) {
+          if (o.kind === 'error') {
+            const scp = ncp.slices![o.slice.id]!;
+            scp.status = 'failed';
+            scp.lastError = o.errorMessage;
+          }
+        }
+        ncp.status = 'failed';
+        ncp.lastError = firstError.errorMessage;
+        checkpoint.status = 'failed';
+        await this.drivers.checkpointStore.saveCheckpoint(checkpoint);
+        await this.emitTelemetry({
+          type: 'run.completed',
+          runId: checkpoint.runId,
+          workflowId: workflow.id,
+          nodeId: node.id,
+          sliceId: firstError.slice.id,
+          status: 'failed',
+          rationale: firstError.errorMessage,
+        });
+        return false;
+      }
+
+      const succeeded = outcomes as Array<
+        Extract<SliceExecOutcome, { kind: 'ok' }>
+      >;
+
+      // Deterministically validate & merge all worktree changesets back into primary workspace
+      const mergeBatches: WorktreeMergeBatchInput[] = succeeded.map((item) => ({
+        sliceId: item.slice.id,
+        worktree: item.worktree,
+        afterSnapshot: item.afterSnap,
+      }));
+      await applyWorktreeChangesBatch({
+        repoRoot: this.effectiveWorkspaceDir,
+        batches: mergeBatches,
+      });
+
+      // Persist slice artifacts & telemetry in deterministic wave order
+      for (const item of succeeded) {
+        const scp = ncp.slices![item.slice.id]!;
+        const saved = await this.drivers.checkpointStore.saveNodeArtifact(
+          checkpoint.runId,
+          node.id,
+          item.validated,
+          item.md,
+          item.slice.id
+        );
+
+        scp.status = 'approved';
+        scp.completedAt = new Date().toISOString();
+        scp.durationMs = item.invokeRes.durationMs;
+        scp.artifactJsonPath = saved.jsonPath;
+        scp.artifactMarkdownPath = saved.markdownPath;
+        scp.artifactHash = saved.hash;
+        ncp.driverUsed = item.invokeRes.driverId;
+        ncp.modelUsed = item.invokeRes.modelUsed;
+        onDuration(item.invokeRes.durationMs);
+
+        slicePayloadsById.set(item.slice.id, item.validated);
+
+        await this.emitTelemetry({
+          type: 'node.completed',
+          runId: checkpoint.runId,
+          workflowId: workflow.id,
+          nodeId: node.id,
+          sliceId: item.slice.id,
+          agentId: agent.id,
+          driver: item.invokeRes.driverId,
+          model: item.invokeRes.modelUsed,
+          durationMs: item.invokeRes.durationMs,
+          ...(item.invokeRes.tokenUsage !== undefined
+            ? { tokenUsage: item.invokeRes.tokenUsage }
+            : {}),
+          ...(item.invokeRes.estimatedCostUsd !== undefined
+            ? { estimatedCostUsd: item.invokeRes.estimatedCostUsd }
+            : {}),
+          attempt: scp.attempt,
+          remediationCount: ncp.remediationCount,
+          artifactHash: saved.hash,
+        });
+      }
+
+      await this.drivers.checkpointStore.saveCheckpoint(checkpoint);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      for (const slice of waveSlices) {
+        const scp = ncp.slices![slice.id]!;
+        if (scp.status === 'running') {
+          scp.status = 'failed';
+          scp.lastError = msg;
+        }
+      }
+      ncp.status = 'failed';
+      ncp.lastError = msg;
+      checkpoint.status = 'failed';
+      await this.drivers.checkpointStore.saveCheckpoint(checkpoint);
+      await this.emitTelemetry({
+        type: 'run.completed',
+        runId: checkpoint.runId,
+        workflowId: workflow.id,
+        nodeId: node.id,
+        status: 'failed',
+        rationale: msg,
+      });
+      return false;
+    } finally {
+      await Promise.allSettled(createdWorktrees.map((wt) => wt.cleanup()));
+    }
   }
 
   private async executeVerifyNode(

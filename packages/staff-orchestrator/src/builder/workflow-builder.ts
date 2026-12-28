@@ -28,6 +28,7 @@ export interface AddAgentNodeOptions {
     field?: 'workSlices';
     overlapPolicy?: FanOutSpec['overlapPolicy'];
     maxConcurrency?: number;
+    isolation?: FanOutSpec['isolation'];
   };
   overrides?: AgentNodeOverrides;
   gate?: GatePolicy;
@@ -114,6 +115,9 @@ export class WorkflowBuilder {
           overlapPolicy: options.fanOut.overlapPolicy ?? 'serialize',
           ...(options.fanOut.maxConcurrency !== undefined
             ? { maxConcurrency: options.fanOut.maxConcurrency }
+            : {}),
+          ...(options.fanOut.isolation !== undefined
+            ? { isolation: options.fanOut.isolation }
             : {}),
         }
       : undefined;

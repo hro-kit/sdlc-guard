@@ -61,7 +61,8 @@ export function createDefaultDriverBundle(
   options: CreateDefaultDriverBundleOptions
 ): DriverBundle {
   const sandbox =
-    options.sandbox ?? createSandboxProvider(options.config.sandbox);
+    options.sandbox ??
+    createSandboxProvider(options.config.sandbox, options.workspaceRoot);
   const checkpointStore =
     options.checkpointStore ??
     new FileSystemCheckpointStore(options.workspaceRoot);

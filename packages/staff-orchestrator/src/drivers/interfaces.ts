@@ -15,6 +15,8 @@ import type {
 } from '@hro-kit/schemas';
 import type {
   SandboxCapabilities,
+  SandboxDestroyOptions,
+  SandboxDestroyResult,
   SandboxExecOptions,
   SandboxExecResult,
   SandboxHealth,
@@ -23,6 +25,8 @@ import type {
 
 export type {
   SandboxCapabilities,
+  SandboxDestroyOptions,
+  SandboxDestroyResult,
   SandboxExecOptions,
   SandboxExecResult,
   SandboxHealth,
