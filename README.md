@@ -175,32 +175,95 @@ console.log(result.payload.overallRisk, result.gatePassed);
 3. **Planner** *(read-only)* → Produces an ordered, task-level `ExecutionPlan`
 4. **Executor** *(sandbox write + test)* → Implements the plan, runs verification commands, and outputs `ExecutionReport`, `VerificationPayload`, and `.verify-feedback.json`
 
-Read-only roles are enforced both by execution mode and by a workspace mutation guard; every handoff, approval, revision, and bounce is recorded under `.sdlc/runs/<run-id>/`.
+Read-only roles are enforced both by execution mode and by a workspace mutation guard; every handoff, approval, revision, and bounce is recorded under `<target-repo>/.sdlc/runs/<run-id>/`.
+
+### Target Repository `.sdlc/` Layout
+
+When you run `sdlc-staff`, `.sdlc/` lives inside the **target repository** you are operating on—specified via `--workspace <path/to/target-repo>`, or the current working directory if you run `sdlc-staff` from inside the target repo:
+
+- `<target-repo>/.sdlc/config.yaml` — Local staff configuration (provider, sandbox, auth, and per-role models/timeouts). Should be gitignored in the target repo (or override with `--config <path>`).
+- `<target-repo>/.sdlc/runs/<run-id>/` — Persisted checkpoints, stage artifacts, inter-agent message bus, and audit logs. Should be gitignored in the target repo.
+- `<target-repo>/.sdlc/agents/*.yaml` & `<target-repo>/.sdlc/workflows/*.yaml` — Optional custom agent manifests and workflow DAGs. Can be committed to share with your team.
+
+> **Note:** `.sdlc/examples/` inside **this** (`sdlc-guard`) repository is only a collection of starter templates to copy into `<target-repo>/.sdlc/config.yaml`.
+
+Add these entries to your target repository's `.gitignore`:
+
+```gitignore
+.sdlc/config.yaml
+.sdlc/runs/
+.sdlc/tmp/
+```
+
+### Using with Claude Code CLI
+
+`sdlc-staff` has a first-class native Claude Code CLI driver (`auth.mode: claude-code`) supporting two isolated sandbox modes. Run the `pnpm staff ...` commands below from the `sdlc-guard` checkout targeting `<target-repo>` via `--workspace` (if `sdlc-staff` is installed/linked globally, or invoked directly via `node /path/to/sdlc-guard/packages/staff-orchestrator/dist/cli.js`, you can run it from inside `<target-repo>` without `--workspace`).
+
+#### Option A: Docker Sandboxes (`sbx`, recommended default)
+
+1. Copy the starter template from `sdlc-guard` into your target repository and optionally adjust `projectName` or per-role `model` aliases (`"opus"`, `"sonnet"`, `"haiku"`, `""` for Claude Code's default, or full Anthropic model IDs):
+   ```bash
+   mkdir -p /path/to/target-repo/.sdlc
+   cp .sdlc/examples/claude-code.config.yaml /path/to/target-repo/.sdlc/config.yaml
+   ```
+2. Verify sandbox and config health:
+   ```bash
+   pnpm staff doctor --workspace /path/to/target-repo
+   ```
+3. Authenticate **once** inside the isolated `sbx` `claude` microVM (opens interactive `claude` to complete login; or use `sbx secret set anthropic` for API key billing):
+   ```bash
+   pnpm staff auth --workspace /path/to/target-repo
+   ```
+4. Start a gated run:
+   ```bash
+   pnpm staff start --workspace /path/to/target-repo --goal "Add rate limiting to the API gateway"
+   ```
+
+#### Option B: Docker Engine Fallback (`provider: docker`)
+
+1. Build the hardened non-root image from the `sdlc-guard` repo (bundles `@anthropic-ai/claude-code` with no baked-in credentials):
+   ```bash
+   docker build -t sdlc-staff-agent:local -f docker/Dockerfile.agent .
+   ```
+2. In `<target-repo>/.sdlc/config.yaml`, change `sandbox.provider` from `sbx` to `docker`.
+3. Authenticate **once** (launches interactive `claude` inside the container and persists credentials in the shared `/home/agent` Docker volume), or export `ANTHROPIC_API_KEY` in your shell:
+   ```bash
+   pnpm staff auth --workspace /path/to/target-repo
+   ```
+4. Start a gated run:
+   ```bash
+   pnpm staff start --workspace /path/to/target-repo --goal "Add rate limiting to the API gateway"
+   ```
+
+**Security & runtime highlights:**
+- **Read-only enforcement:** Read-only stages run with `--permission-mode plan --disallowedTools Edit,Write,NotebookEdit,Bash`, `readOnlyWorkspace: true`, and host-side `workspace-guard` mutation checks.
+- **Native workspace instructions:** Claude Code reads the target repo's `CLAUDE.md` / `AGENTS.md` natively, so the orchestrator avoids duplicating them in the prompt.
+- **Automatic telemetry:** Token usage and cost (`total_cost_usd`) from Claude Code's JSON envelope are captured automatically per stage.
 
 ### Basic Workflow
 
 ```bash
-# 1. Copy a provider config template to .sdlc/config.yaml (gitignored) and adjust model settings
-cp .sdlc/examples/claude-code.config.yaml .sdlc/config.yaml
+# 1. Copy a provider config template from sdlc-guard into <target-repo>/.sdlc/config.yaml (gitignored)
+cp .sdlc/examples/claude-code.config.yaml /path/to/target-repo/.sdlc/config.yaml
 # Templates available: antigravity, claude-code, claude, codex, grok, gemini-api
 
 # 2. Check sandbox health and configured agent models/timeouts
-pnpm staff doctor
+pnpm staff doctor --workspace /path/to/target-repo
 
 # 3. Authenticate once inside the isolated sandbox (shared across all roles)
-pnpm staff auth
+pnpm staff auth --workspace /path/to/target-repo
 
 # 4. Inspect available models
-pnpm staff models
+pnpm staff models --workspace /path/to/target-repo
 
 # 5. Start a gated run
-pnpm staff start --goal "Add rate limiting to the API gateway"
+pnpm staff start --workspace /path/to/target-repo --goal "Add rate limiting to the API gateway"
 
 # 6. Resume a paused or interrupted run from its current stage
-pnpm staff resume <run-id>
+pnpm staff resume <run-id> --workspace /path/to/target-repo
 
 # 7. Inspect run status, message bus, and audit log
-pnpm staff status [run-id]
+pnpm staff status [run-id] --workspace /path/to/target-repo
 ```
 
 ### Timeout Configuration
