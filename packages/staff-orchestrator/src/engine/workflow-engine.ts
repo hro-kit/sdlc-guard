@@ -6,6 +6,7 @@ import {
   LifecycleEventSchema,
   type AgentManifest,
   type AgentWorkflowNode,
+  type AuthMode,
   type AutonomyMode,
   type BlastRadiusSummary,
   type CheckpointState,
@@ -72,7 +73,7 @@ export interface WorkflowEngineOptions {
   workspaceRoot: string;
   workingSubdir?: string;
   worktreeBaseDir?: string;
-  authMode?: 'antigravity-oauth' | 'api-gateway';
+  authMode?: AuthMode;
   strictReadOnlyGuard?: boolean;
   instructionFiles?: readonly string[];
   maxInstructionChars?: number;
@@ -264,7 +265,7 @@ export class WorkflowEngine {
   readonly worktreeBaseDir?: string;
   readonly drivers: DriverBundle;
   readonly logger: OrchestratorLogger;
-  private readonly authMode: 'antigravity-oauth' | 'api-gateway';
+  private readonly authMode: AuthMode;
   private readonly strictReadOnlyGuard: boolean;
   private readonly instructionFiles: readonly string[];
   private readonly maxInstructionChars: number;

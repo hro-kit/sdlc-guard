@@ -122,6 +122,16 @@ export type RoleConfig = z.infer<typeof RoleConfigSchema>;
 export const SandboxNameStrategySchema = z.enum(['static', 'per-workspace']);
 export type SandboxNameStrategy = z.infer<typeof SandboxNameStrategySchema>;
 
+export const AuthModeSchema = z.enum([
+  'antigravity-oauth',
+  'claude-code',
+  'api-gateway',
+]);
+export type AuthMode = z.infer<typeof AuthModeSchema>;
+
+export const SbxAgentSchema = z.enum(['antigravity', 'claude']);
+export type SbxAgent = z.infer<typeof SbxAgentSchema>;
+
 export const StaffConfigSchema = z.object({
   version: z.literal('1'),
   projectName: z.string().min(1),
@@ -129,7 +139,8 @@ export const StaffConfigSchema = z.object({
     provider: z.enum(['sbx', 'docker']),
     sandboxName: z.string().min(1),
     sandboxNameStrategy: SandboxNameStrategySchema.optional(),
-    sbxKit: z.string().min(1).default('docker.io/sbx/antigravity-kit:latest'),
+    sbxAgent: SbxAgentSchema.optional(),
+    sbxKit: z.string().default('docker.io/sbx/antigravity-kit:latest'),
     networkPolicy: z.enum(['strict', 'balanced', 'open']).default('balanced'),
     dockerImage: z.string().min(1).default('sdlc-staff-agent:local'),
     strictReadOnlyGuard: z.boolean().default(true),
@@ -137,13 +148,15 @@ export const StaffConfigSchema = z.object({
   }),
   auth: z.object({
     /**
-     * Single authentication strategy shared across ALL 4 agents and ALL models:
+     * Single authentication strategy shared across ALL agents and ALL models:
      * - 'antigravity-oauth': Authenticate once via Google OAuth inside the sbx Antigravity sandbox;
-     *   all 4 roles share that single Gemini Pro / Antigravity session with different models/effort.
+     *   all roles share that single Gemini Pro / Antigravity session with different models/effort.
+     * - 'claude-code': Authenticate once via native Claude Code CLI inside the isolated sbx Claude
+     *   sandbox or hardened Docker container (OAuth subscription login or ANTHROPIC_API_KEY / sbx secret).
      * - 'api-gateway': Authenticate once via a single enterprise API key / OAuth bearer token
      *   (stored once in sbx secret store or env) for Gemini, Anthropic, OpenAI, or an OpenAI-compatible gateway.
      */
-    mode: z.enum(['antigravity-oauth', 'api-gateway']),
+    mode: AuthModeSchema,
     apiProvider: z.enum(['gemini', 'anthropic', 'openai', 'openai-compatible']).default('gemini'),
     apiBaseUrl: z.string().default(''),
     apiKeyEnvVar: z.string().default('GEMINI_API_KEY'),
@@ -213,7 +226,7 @@ export const RunStateSchema = z.object({
   updatedAt: z.string().datetime(),
   status: RunStatusSchema,
   currentStageIndex: z.number().int().nonnegative(),
-  authMode: z.enum(['antigravity-oauth', 'api-gateway']),
+  authMode: AuthModeSchema,
   sandboxProvider: z.enum(['sbx', 'docker']),
   stages: z.array(StageRecordSchema),
 });

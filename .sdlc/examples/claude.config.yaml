@@ -1,7 +1,8 @@
 # Example SDLC Staff configuration: Anthropic / Claude (API Gateway)
 #
 # Note: Runs through the sandboxed `api-gateway` worker using Anthropic's
-# Messages API (no native Claude Code CLI OAuth driver is bundled yet).
+# Messages API. If you want the native Claude Code CLI (`claude`) with OAuth
+# or `sbx` built-in Claude microVM support, use `.sdlc/examples/claude-code.config.yaml` instead.
 #
 # Quick start:
 #   1. Copy this file to .sdlc/config.yaml (gitignored locally):

@@ -4,6 +4,7 @@ import {
   AgentRuntimeAdapter,
   AntigravityOAuthDriver,
   ApiGatewayDriver,
+  ClaudeCodeDriver,
 } from './agent-driver.js';
 import { FileSystemCheckpointStore } from './checkpoint-store.js';
 import {
@@ -62,15 +63,20 @@ export function createDefaultDriverBundle(
 ): DriverBundle {
   const sandbox =
     options.sandbox ??
-    createSandboxProvider(options.config.sandbox, options.workspaceRoot);
+    createSandboxProvider(options.config.sandbox, {
+      defaultWorkspaceRoot: options.workspaceRoot,
+      authMode: options.config.auth.mode,
+    });
   const checkpointStore =
     options.checkpointStore ??
     new FileSystemCheckpointStore(options.workspaceRoot);
 
   const agentDrivers = new Map<string, AgentDriver>();
   const oauthDriver = new AntigravityOAuthDriver(sandbox);
+  const claudeCodeDriver = new ClaudeCodeDriver(sandbox, options.config.auth);
   const gatewayDriver = new ApiGatewayDriver(sandbox, options.config.auth);
   agentDrivers.set(oauthDriver.id, oauthDriver);
+  agentDrivers.set(claudeCodeDriver.id, claudeCodeDriver);
   agentDrivers.set(gatewayDriver.id, gatewayDriver);
 
   if (options.agentDrivers) {
@@ -122,6 +128,7 @@ export {
   ApiGatewayDriver,
   AuditJsonlTelemetrySink,
   AutoPolicyGate,
+  ClaudeCodeDriver,
   FileSystemCheckpointStore,
   InMemoryTelemetrySink,
   InteractiveTerminalGateTransport,

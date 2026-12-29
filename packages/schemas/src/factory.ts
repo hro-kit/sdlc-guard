@@ -9,10 +9,12 @@ import {
   WorkflowIdSchema,
 } from './staff.js';
 import {
+  AuthModeSchema,
   RiskFlagSchema,
   RunStateSchema,
   RunStatusSchema,
   SandboxNameStrategySchema,
+  SbxAgentSchema,
   StageStatusSchema,
 } from './verification.js';
 
@@ -298,7 +300,8 @@ export const FactorySandboxConfigSchema = z.object({
   provider: z.enum(['sbx', 'docker']).default('sbx'),
   sandboxName: z.string().min(1).default('sdlc-staff-workspace'),
   sandboxNameStrategy: SandboxNameStrategySchema.default('per-workspace'),
-  sbxKit: z.string().min(1).default('docker.io/sbx/antigravity-kit:latest'),
+  sbxAgent: SbxAgentSchema.optional(),
+  sbxKit: z.string().default('docker.io/sbx/antigravity-kit:latest'),
   networkPolicy: z.enum(['strict', 'balanced', 'open']).default('balanced'),
   dockerImage: z.string().min(1).default('sdlc-staff-agent:local'),
   strictReadOnlyGuard: z.boolean().default(true),
@@ -307,7 +310,7 @@ export const FactorySandboxConfigSchema = z.object({
 export type FactorySandboxConfig = z.infer<typeof FactorySandboxConfigSchema>;
 
 export const FactoryAuthConfigSchema = z.object({
-  mode: z.enum(['antigravity-oauth', 'api-gateway']).default('antigravity-oauth'),
+  mode: AuthModeSchema.default('antigravity-oauth'),
   apiProvider: z
     .enum(['gemini', 'anthropic', 'openai', 'openai-compatible'])
     .default('gemini'),
@@ -418,7 +421,7 @@ export const CheckpointStateSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   status: RunStatusSchema,
-  authMode: z.enum(['antigravity-oauth', 'api-gateway']),
+  authMode: AuthModeSchema,
   sandboxProvider: z.string().min(1),
   nodes: z.record(NodeIdSchema, NodeCheckpointSchema),
   activeInterrupt: InterruptStateSchema.optional(),

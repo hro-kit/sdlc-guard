@@ -33,6 +33,7 @@ import {
   type SandboxProvider,
 } from '../index.js';
 import { DockerContainerProvider } from './docker-provider.js';
+import { createSandboxProvider } from './index.js';
 import {
   canonicalizeWorkspacePath,
   computeWorkspaceHash,
@@ -1129,5 +1130,177 @@ describe('Ephemeral Git Worktree Isolation & Parallel workSlices Lifecycle', () 
       rmSync(repo, { recursive: true, force: true });
       rmSync(wtBase, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Claude Code Sandbox Provider Support (sbx and Docker)', () => {
+  it('SbxSandboxProvider creates claude microVM without antigravity kit, supports custom kit mixins, and runs claude in runInteractiveAuth', async () => {
+    const wt = '/home/dev/claude-project';
+
+    // 1. Built-in claude agent resolved from authMode: 'claude-code' omits default antigravity kit
+    const { runner: createRunner, calls: createCalls } = createMockRunner((_bin, args) => {
+      if (args[0] === 'inspect') {
+        return { exitCode: 1, stdout: '', stderr: 'not found', durationMs: 2 };
+      }
+      return { exitCode: 0, stdout: 'ok', stderr: '', durationMs: 2 };
+    });
+
+    const sbxClaudeDefaultKit = new SbxSandboxProvider(
+      makeSandboxConfig({
+        sandboxName: 'claude-box',
+        sandboxNameStrategy: 'static',
+        sbxKit: 'docker.io/sbx/antigravity-kit:latest',
+      }),
+      { authMode: 'claude-code', runner: createRunner, platform: 'linux' }
+    );
+
+    await sbxClaudeDefaultKit.ensureSandbox(wt);
+    const createCall = createCalls.find((c) => c.args[0] === 'create');
+    assert.ok(createCall);
+    assert.deepEqual(createCall.args, ['create', '--name', 'claude-box', 'claude', wt]);
+    assert.equal(createCall.args.includes('--kit'), false);
+
+    // Interactive auth when sandbox does NOT exist uses `sbx run --name ... claude <wt>` without antigravity kit
+    createCalls.length = 0;
+    await sbxClaudeDefaultKit.runInteractiveAuth(wt);
+    const runInteractive = createCalls.find((c) => c.kind === 'interactive');
+    assert.ok(runInteractive);
+    assert.deepEqual(runInteractive.args, ['run', '--name', 'claude-box', 'claude', wt]);
+
+    // 2. Explicit custom kit mixin IS passed for claude agent
+    const { runner: customKitRunner, calls: customKitCalls } = createMockRunner((_bin, args) => {
+      if (args[0] === 'inspect') {
+        return { exitCode: 1, stdout: '', stderr: 'not found', durationMs: 2 };
+      }
+      return { exitCode: 0, stdout: 'ok', stderr: '', durationMs: 2 };
+    });
+    const sbxCustomKit = new SbxSandboxProvider(
+      makeSandboxConfig({
+        sandboxName: 'claude-custom',
+        sandboxNameStrategy: 'static',
+        sbxAgent: 'claude',
+        sbxKit: 'ghcr.io/org/custom-claude-kit:v1',
+      }),
+      { runner: customKitRunner, platform: 'linux' }
+    );
+    await sbxCustomKit.ensureSandbox(wt);
+    const customCreate = customKitCalls.find((c) => c.args[0] === 'create');
+    assert.deepEqual(customCreate?.args, [
+      'create',
+      '--name',
+      'claude-custom',
+      '--kit',
+      'ghcr.io/org/custom-claude-kit:v1',
+      'claude',
+      wt,
+    ]);
+    await sbxCustomKit.runInteractiveAuth(wt);
+    const customRun = customKitCalls.find((c) => c.kind === 'interactive');
+    assert.deepEqual(customRun?.args, [
+      'run',
+      '--name',
+      'claude-custom',
+      '--kit',
+      'ghcr.io/org/custom-claude-kit:v1',
+      'claude',
+      wt,
+    ]);
+
+    // 3. Existing claude sandbox runs `sbx exec -it <name> claude` in runInteractiveAuth
+    const { runner: existingRunner, calls: existingCalls } = createMockRunner((_bin, args) => {
+      if (args[0] === 'inspect') {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ name: 'claude-box', workspace: wt }),
+          stderr: '',
+          durationMs: 2,
+        };
+      }
+      return { exitCode: 0, stdout: 'ok', stderr: '', durationMs: 2 };
+    });
+    const sbxExisting = new SbxSandboxProvider(
+      makeSandboxConfig({
+        sandboxName: 'claude-box',
+        sandboxNameStrategy: 'static',
+        sbxAgent: 'claude',
+        sbxKit: '',
+      }),
+      { runner: existingRunner, platform: 'linux' }
+    );
+    await sbxExisting.runInteractiveAuth(wt);
+    const execInteractive = existingCalls.find((c) => c.kind === 'interactive');
+    assert.deepEqual(execInteractive?.args, ['exec', '-it', 'claude-box', 'claude']);
+
+    // 4. Antigravity default behavior remains preserved
+    const { runner: agyRunner, calls: agyCalls } = createMockRunner((_bin, args) => {
+      if (args[0] === 'inspect') {
+        return { exitCode: 1, stdout: '', stderr: 'not found', durationMs: 2 };
+      }
+      return { exitCode: 0, stdout: 'ok', stderr: '', durationMs: 2 };
+    });
+    const sbxAgy = new SbxSandboxProvider(
+      makeSandboxConfig({ sandboxName: 'agy-box', sandboxNameStrategy: 'static' }),
+      { authMode: 'antigravity-oauth', runner: agyRunner, platform: 'linux' }
+    );
+    await sbxAgy.ensureSandbox(wt);
+    const agyCreate = agyCalls.find((c) => c.args[0] === 'create');
+    assert.deepEqual(agyCreate?.args, [
+      'create',
+      '--name',
+      'agy-box',
+      '--kit',
+      'docker.io/sbx/antigravity-kit:latest',
+      'antigravity',
+      wt,
+    ]);
+  });
+
+  it('DockerContainerProvider launches claude in runInteractiveAuth for authMode="claude-code" with shared auth volume and keeps sh otherwise', async () => {
+    const wt = '/home/dev/claude-docker';
+    const { runner, calls } = createMockRunner(() => ({
+      exitCode: 0,
+      stdout: 'ok',
+      stderr: '',
+      durationMs: 2,
+    }));
+
+    const claudeDocker = new DockerContainerProvider(
+      makeSandboxConfig({
+        provider: 'docker',
+        sandboxName: 'sdlc-claude',
+        sandboxNameStrategy: 'per-workspace',
+      }),
+      { authMode: 'claude-code', runner, platform: 'linux' }
+    );
+
+    await claudeDocker.runInteractiveAuth(wt);
+    const interactiveClaude = calls.find((c) => c.kind === 'interactive');
+    assert.ok(interactiveClaude);
+    assert.ok(interactiveClaude.args.includes('sdlc-claude-home:/home/agent'));
+    assert.equal(interactiveClaude.args[interactiveClaude.args.length - 1], 'claude');
+
+    calls.length = 0;
+
+    const defaultDocker = new DockerContainerProvider(
+      makeSandboxConfig({
+        provider: 'docker',
+        sandboxName: 'sdlc-default',
+        sandboxNameStrategy: 'per-workspace',
+      }),
+      { authMode: 'api-gateway', runner, platform: 'linux' }
+    );
+    await defaultDocker.runInteractiveAuth(wt);
+    const interactiveSh = calls.find((c) => c.kind === 'interactive');
+    assert.ok(interactiveSh);
+    assert.equal(interactiveSh.args[interactiveSh.args.length - 1], 'sh');
+
+    // createSandboxProvider supports both legacy string arg and options object
+    const legacySbx = createSandboxProvider(makeSandboxConfig({ provider: 'sbx' }), wt);
+    assert.equal(legacySbx.name, 'sbx');
+    const optsDocker = createSandboxProvider(makeSandboxConfig({ provider: 'docker' }), {
+      defaultWorkspaceRoot: wt,
+      authMode: 'claude-code',
+    });
+    assert.equal(optsDocker.name, 'docker');
   });
 });

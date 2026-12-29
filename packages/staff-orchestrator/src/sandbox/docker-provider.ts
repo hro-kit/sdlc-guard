@@ -1,4 +1,9 @@
-import type { FactorySandboxConfig, SandboxNameStrategy, StaffConfig } from '@hro-kit/schemas';
+import type {
+  AuthMode,
+  FactorySandboxConfig,
+  SandboxNameStrategy,
+  StaffConfig,
+} from '@hro-kit/schemas';
 import {
   computeWorkspaceHash,
   resolveDockerAuthVolumeName,
@@ -27,6 +32,7 @@ export const DOCKER_INSTALL_INSTRUCTIONS = [
 
 export interface DockerContainerProviderOptions {
   defaultWorkspaceRoot?: string;
+  authMode?: AuthMode;
   runner?: SandboxCommandRunner;
   platform?: NodeJS.Platform;
 }
@@ -40,6 +46,7 @@ export class DockerContainerProvider implements SandboxProvider {
   private readonly baseSandboxName: string;
   private readonly sandboxNameStrategy: SandboxNameStrategy;
   private readonly authVolumeName: string;
+  private readonly authMode?: AuthMode;
   private readonly defaultWorkspaceRoot?: string;
   private readonly runner: SandboxCommandRunner;
   private readonly platform: NodeJS.Platform;
@@ -52,6 +59,7 @@ export class DockerContainerProvider implements SandboxProvider {
     this.baseSandboxName = config.sandboxName;
     this.sandboxNameStrategy = config.sandboxNameStrategy ?? 'per-workspace';
     this.authVolumeName = resolveDockerAuthVolumeName(config);
+    this.authMode = options.authMode;
     this.defaultWorkspaceRoot = options.defaultWorkspaceRoot;
     this.runner = options.runner ?? DEFAULT_SANDBOX_COMMAND_RUNNER;
     this.platform = options.platform ?? process.platform;
@@ -118,6 +126,7 @@ export class DockerContainerProvider implements SandboxProvider {
     await this.ensureSandbox(workspaceRoot);
     const effectiveName = this.resolveSandboxName(workspaceRoot);
     const workspaceHash = computeWorkspaceHash(workspaceRoot, 8, this.platform);
+    const interactiveCmd = this.authMode === 'claude-code' ? 'claude' : 'sh';
     return this.runner.interactive(
       'docker',
       [
@@ -137,7 +146,7 @@ export class DockerContainerProvider implements SandboxProvider {
         '-w',
         '/workspace',
         this.image,
-        'sh',
+        interactiveCmd,
       ],
       workspaceRoot
     );

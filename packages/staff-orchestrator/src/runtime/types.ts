@@ -33,7 +33,8 @@ export interface AgentRuntime {
 /**
  * Extracts a JSON object from CLI/LLM output, handling:
  * 1. Direct JSON object
- * 2. Wrapper envelopes from `agy --output-format json` (e.g. { result, response, output, text })
+ * 2. Wrapper envelopes from `agy --output-format json` and `claude -p --output-format json`
+ *    (e.g. `{ structured_output, result, response, output, text }`)
  * 3. Markdown fenced ```json ... ``` blocks
  */
 export function extractStructuredJson(raw: string): unknown {
@@ -69,7 +70,7 @@ export function extractStructuredJson(raw: string): unknown {
   );
 }
 
-export function extractEnvelopeTokenUsage(raw: string): TokenUsage | undefined {
+function parseEnvelopeObject(raw: string): Record<string, unknown> | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
 
@@ -84,8 +85,12 @@ export function extractEnvelopeTokenUsage(raw: string): TokenUsage | undefined {
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
     return undefined;
   }
+  return candidate as Record<string, unknown>;
+}
 
-  const obj = candidate as Record<string, unknown>;
+export function extractEnvelopeTokenUsage(raw: string): TokenUsage | undefined {
+  const obj = parseEnvelopeObject(raw);
+  if (!obj) return undefined;
   const usageRaw = obj.usage ?? obj.usageMetadata;
   if (!usageRaw || typeof usageRaw !== 'object' || Array.isArray(usageRaw)) {
     return undefined;
@@ -121,6 +126,16 @@ export function extractEnvelopeTokenUsage(raw: string): TokenUsage | undefined {
   };
 }
 
+export function extractEnvelopeCostUsd(raw: string): number | undefined {
+  const obj = parseEnvelopeObject(raw);
+  if (!obj) return undefined;
+  const cost = obj.total_cost_usd;
+  if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+    return cost;
+  }
+  return undefined;
+}
+
 function asNonNegativeInt(val: unknown): number | undefined {
   if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
     return Math.round(val);
@@ -146,9 +161,19 @@ function unwrapEnvelope(value: unknown): unknown {
     throw new Error(`Antigravity CLI returned an error: ${obj.error}`);
   }
 
-  // `agy --output-format json --json-schema ...` wraps the schema-validated object
-  // under `structured_output` alongside 7+ metadata keys (conversation_id, status,
-  // response, duration_seconds, num_turns, json_schema, usage, etc.).
+  if (obj.is_error === true) {
+    const errorDetail =
+      typeof obj.result === 'string' && obj.result.trim().length > 0
+        ? obj.result.trim()
+        : typeof obj.error === 'string' && obj.error.trim().length > 0
+          ? obj.error.trim()
+          : 'Unknown error';
+    throw new Error(`Claude Code CLI returned an error: ${errorDetail}`);
+  }
+
+  // `agy --output-format json --json-schema ...` and `claude -p --output-format json --json-schema ...`
+  // wrap the schema-validated object under `structured_output` alongside envelope metadata keys
+  // (`conversation_id` / `session_id`, `status` / `subtype`, `total_cost_usd`, `usage`, etc.).
   if ('structured_output' in obj && obj.structured_output !== undefined && obj.structured_output !== null) {
     const inner = obj.structured_output;
     if (typeof inner === 'string') {
@@ -163,6 +188,11 @@ function unwrapEnvelope(value: unknown): unknown {
 
   const looksLikeCliEnvelope =
     'conversation_id' in obj ||
+    'session_id' in obj ||
+    'subtype' in obj ||
+    'total_cost_usd' in obj ||
+    'is_error' in obj ||
+    'permission_denials' in obj ||
     'status' in obj ||
     'usage' in obj ||
     'duration_seconds' in obj ||
@@ -186,6 +216,12 @@ function unwrapEnvelope(value: unknown): unknown {
     if (Array.isArray(obj.denied_actions) && obj.denied_actions.length > 0) {
       throw new Error(
         `Agent turn stopped because headless mode denied tool action(s): ${JSON.stringify(obj.denied_actions)}`
+      );
+    }
+
+    if (Array.isArray(obj.permission_denials) && obj.permission_denials.length > 0) {
+      throw new Error(
+        `Agent turn stopped because headless mode denied tool action(s): ${JSON.stringify(obj.permission_denials)}`
       );
     }
   }

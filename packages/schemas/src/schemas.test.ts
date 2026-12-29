@@ -2,14 +2,17 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AgentManifestSchema,
+  AnyRunStateSchema,
   ArchitectureSpecSchema,
   AuditLogEntrySchema,
+  AuthModeSchema,
   BUILTIN_OUTPUT_JSON_SCHEMAS,
   CheckpointStateSchema,
   DEFAULT_INSTRUCTION_MAX_CHARS,
   DEFAULT_WORKSPACE_INSTRUCTION_FILES,
   EvaluationReportSchema,
   EvaluationScenarioSchema,
+  FactoryAuthConfigSchema,
   FactoryConfigSchema,
   FactoryContextConfigSchema,
   FactorySandboxConfigSchema,
@@ -21,6 +24,7 @@ import {
   ROLE_JSON_SCHEMAS,
   RunStateSchema,
   SandboxNameStrategySchema,
+  SbxAgentSchema,
   SlugIdSchema,
   STAFF_PIPELINE_ORDER,
   StaffConfigSchema,
@@ -396,5 +400,98 @@ describe('@hro-kit/schemas', () => {
     assert.throws(() =>
       FactoryContextConfigSchema.parse({ instructionFiles: [''] })
     );
+  });
+
+  it('validates claude-code AuthModeSchema, SbxAgentSchema, and empty sbxKit while preserving v1/v2 defaults', () => {
+    assert.equal(AuthModeSchema.parse('antigravity-oauth'), 'antigravity-oauth');
+    assert.equal(AuthModeSchema.parse('claude-code'), 'claude-code');
+    assert.equal(AuthModeSchema.parse('api-gateway'), 'api-gateway');
+    assert.throws(() => AuthModeSchema.parse('unsupported-mode'));
+
+    assert.equal(SbxAgentSchema.parse('antigravity'), 'antigravity');
+    assert.equal(SbxAgentSchema.parse('claude'), 'claude');
+    assert.throws(() => SbxAgentSchema.parse('codex'));
+
+    // Default sandbox preserves Antigravity kit default and leaves sbxAgent undefined
+    const defaultSandbox = FactorySandboxConfigSchema.parse({});
+    assert.equal(defaultSandbox.sbxAgent, undefined);
+    assert.equal(defaultSandbox.sbxKit, 'docker.io/sbx/antigravity-kit:latest');
+
+    // Explicit claude sbxAgent with empty sbxKit is valid
+    const claudeSandbox = FactorySandboxConfigSchema.parse({
+      provider: 'sbx',
+      sandboxName: 'sdlc-claude-box',
+      sbxAgent: 'claude',
+      sbxKit: '',
+    });
+    assert.equal(claudeSandbox.sbxAgent, 'claude');
+    assert.equal(claudeSandbox.sbxKit, '');
+
+    const claudeAuth = FactoryAuthConfigSchema.parse({ mode: 'claude-code' });
+    assert.equal(claudeAuth.mode, 'claude-code');
+
+    const factoryCfg = FactoryConfigSchema.parse({
+      version: '2',
+      projectName: 'claude-native',
+      sandbox: { provider: 'sbx', sbxAgent: 'claude', sbxKit: '' },
+      auth: { mode: 'claude-code' },
+    });
+    assert.equal(factoryCfg.auth.mode, 'claude-code');
+    assert.equal(factoryCfg.sandbox.sbxAgent, 'claude');
+    assert.equal(factoryCfg.sandbox.sbxKit, '');
+
+    // v1 StaffConfig and RunState + v2 CheckpointState accept claude-code
+    const v1Claude = StaffConfigSchema.parse({
+      version: '1',
+      projectName: 'legacy-claude',
+      sandbox: {
+        provider: 'sbx',
+        sandboxName: 'sdlc-legacy-claude',
+        sbxAgent: 'claude',
+        sbxKit: '',
+      },
+      auth: { mode: 'claude-code' },
+      roles: {
+        'product-manager': { model: 'opus', canMutateWorkspace: false },
+        architect: { model: 'opus', canMutateWorkspace: false },
+        planner: { model: 'sonnet', canMutateWorkspace: false },
+        executor: { model: 'sonnet', executionMode: 'auto', canMutateWorkspace: true },
+      },
+      governance: {},
+    });
+    assert.equal(v1Claude.auth.mode, 'claude-code');
+    assert.equal(v1Claude.sandbox.sbxAgent, 'claude');
+    assert.equal(v1Claude.sandbox.sbxKit, '');
+
+    const now = new Date().toISOString();
+    const v1State = RunStateSchema.parse({
+      runId: 'run-v1-claude',
+      goal: 'V1 claude run',
+      createdAt: now,
+      updatedAt: now,
+      status: 'running',
+      currentStageIndex: 0,
+      authMode: 'claude-code',
+      sandboxProvider: 'sbx',
+      stages: [],
+    });
+    assert.equal(AnyRunStateSchema.parse(v1State).authMode, 'claude-code');
+
+    const v2State = CheckpointStateSchema.parse({
+      schemaVersion: '2',
+      runId: 'run-v2-claude',
+      workflowId: 'pm-arch-exec',
+      workflowIrHash: 'sha256-claude',
+      graphSnapshotPath: '.sdlc/runs/run-v2-claude/graph-ir.json',
+      goal: 'V2 claude run',
+      autonomyMode: 'risk-gated',
+      createdAt: now,
+      updatedAt: now,
+      status: 'running',
+      authMode: 'claude-code',
+      sandboxProvider: 'docker',
+      nodes: {},
+    });
+    assert.equal(AnyRunStateSchema.parse(v2State).authMode, 'claude-code');
   });
 });
