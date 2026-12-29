@@ -30,7 +30,11 @@ import {
   type ResumeWorkflowRunOptions,
   type StartWorkflowRunParams,
 } from './engine/workflow-engine.js';
-import { compileWorkflowGraph } from './ir/compiler.js';
+import {
+  compileWorkflowGraph,
+  sliceWorkflowGraphIR,
+  type WorkflowSliceOptions,
+} from './ir/compiler.js';
 import type { OrchestratorLogger } from './orchestrator/engine.js';
 
 export * from './config/yaml-parser.js';
@@ -72,10 +76,15 @@ export interface SoftwareFactory {
   readonly engine: WorkflowEngine;
   listAgents(): AgentManifest[];
   listWorkflows(): WorkflowDefinition[];
-  compileWorkflow(workflowOrId?: string | WorkflowDefinition | WorkflowBuilder): WorkflowGraphIR;
+  compileWorkflow(
+    workflowOrId?: string | WorkflowDefinition | WorkflowBuilder,
+    sliceOptions?: WorkflowSliceOptions
+  ): WorkflowGraphIR;
   runWorkflow(params: {
     goal: string;
     workflow?: string | WorkflowDefinition | WorkflowBuilder | WorkflowGraphIR;
+    startFrom?: string;
+    only?: string;
     contextFiles?: string[];
     autonomyMode?: AutonomyMode;
     runId?: string;
@@ -142,16 +151,21 @@ export function createSoftwareFactory(
   });
 
   const compileTarget = (
-    workflowOrId?: string | WorkflowDefinition | WorkflowBuilder
+    workflowOrId?: string | WorkflowDefinition | WorkflowBuilder,
+    sliceOptions?: WorkflowSliceOptions
   ): WorkflowGraphIR => {
     if (workflowOrId instanceof WorkflowBuilder) {
       return workflowOrId.compile({
         agents: environment.agents,
         workspaceRoot: environment.workspaceRoot,
+        ...(sliceOptions?.startFrom !== undefined
+          ? { startFrom: sliceOptions.startFrom }
+          : {}),
+        ...(sliceOptions?.only !== undefined ? { only: sliceOptions.only } : {}),
       });
     }
     if (typeof workflowOrId === 'object' && workflowOrId !== null) {
-      return compileWorkflowGraph(workflowOrId, environment.agents);
+      return compileWorkflowGraph(workflowOrId, environment.agents, sliceOptions);
     }
     const targetId = workflowOrId ?? environment.config.defaultWorkflow;
     const found = environment.workflows[targetId];
@@ -164,7 +178,7 @@ export function createSoftwareFactory(
           .join(', ')}`
       );
     }
-    return compileWorkflowGraph(found, environment.agents);
+    return compileWorkflowGraph(found, environment.agents, sliceOptions);
   };
 
   return {
@@ -175,18 +189,29 @@ export function createSoftwareFactory(
     listWorkflows: () => Object.values(environment.workflows),
     compileWorkflow: compileTarget,
     async runWorkflow(params): Promise<CheckpointState> {
+      const sliceOptions: WorkflowSliceOptions | undefined =
+        params.startFrom !== undefined || params.only !== undefined
+          ? {
+              ...(params.startFrom !== undefined
+                ? { startFrom: params.startFrom }
+                : {}),
+              ...(params.only !== undefined ? { only: params.only } : {}),
+            }
+          : undefined;
+
       const ir =
         params.workflow &&
         typeof params.workflow === 'object' &&
         'schemaVersion' in params.workflow &&
         params.workflow.schemaVersion === '2'
-          ? (params.workflow as WorkflowGraphIR)
+          ? sliceWorkflowGraphIR(params.workflow as WorkflowGraphIR, sliceOptions)
           : compileTarget(
               params.workflow as
                 | string
                 | WorkflowDefinition
                 | WorkflowBuilder
-                | undefined
+                | undefined,
+              sliceOptions
             );
 
       const startParams: StartWorkflowRunParams = {

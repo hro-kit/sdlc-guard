@@ -30,6 +30,7 @@ import type {
   GateTransportDecision,
   NodeInterruptContext,
 } from '../drivers/interfaces.js';
+import { sliceWorkflowGraphIR } from '../ir/compiler.js';
 import type { OrchestratorLogger } from '../orchestrator/engine.js';
 import { evaluateGatePolicy, RISK_LEVEL_RANK } from '../policy/gate-evaluator.js';
 import { validateSafeWorkingSubdir } from '../sandbox/types.js';
@@ -84,6 +85,8 @@ export interface StartWorkflowRunParams {
   goal: string;
   contextFiles?: string[];
   workflow: WorkflowGraphIR;
+  startFrom?: string;
+  only?: string;
   autonomyMode?: AutonomyMode;
   baseRef?: string;
 }
@@ -312,7 +315,17 @@ export class WorkflowEngine {
   }
 
   async startRun(params: StartWorkflowRunParams): Promise<CheckpointState> {
-    const autonomyMode = params.autonomyMode ?? params.workflow.defaultAutonomy;
+    const workflow =
+      params.startFrom !== undefined || params.only !== undefined
+        ? sliceWorkflowGraphIR(params.workflow, {
+            ...(params.startFrom !== undefined
+              ? { startFrom: params.startFrom }
+              : {}),
+            ...(params.only !== undefined ? { only: params.only } : {}),
+          })
+        : params.workflow;
+
+    const autonomyMode = params.autonomyMode ?? workflow.defaultAutonomy;
     const initialSnap = await captureWorkspaceSnapshot(this.effectiveWorkspaceDir);
     const baseRef =
       params.baseRef ??
@@ -322,7 +335,7 @@ export class WorkflowEngine {
       ...(params.runId !== undefined ? { runId: params.runId } : {}),
       goal: params.goal,
       contextFiles: params.contextFiles ?? [],
-      workflow: params.workflow,
+      workflow,
       autonomyMode,
       ...(baseRef !== undefined ? { baseRef } : {}),
       authMode: this.authMode,
@@ -332,17 +345,17 @@ export class WorkflowEngine {
     await this.emitTelemetry({
       type: 'run.started',
       runId: checkpoint.runId,
-      workflowId: params.workflow.id,
+      workflowId: workflow.id,
       status: 'running',
       ...(baseRef !== undefined ? { headSha: baseRef } : {}),
-      rationale: `Started workflow "${params.workflow.id}" (autonomy=${autonomyMode})`,
+      rationale: `Started workflow "${workflow.id}" (autonomy=${autonomyMode})`,
     });
 
     this.logger.info(
-      `Created run ${checkpoint.runId} (workflow=${params.workflow.id}, autonomy=${autonomyMode})`
+      `Created run ${checkpoint.runId} (workflow=${workflow.id}, autonomy=${autonomyMode})`
     );
 
-    return this.executeLoop(checkpoint, params.workflow, new Map(), new Map());
+    return this.executeLoop(checkpoint, workflow, new Map(), new Map());
   }
 
   async resumeRun(
