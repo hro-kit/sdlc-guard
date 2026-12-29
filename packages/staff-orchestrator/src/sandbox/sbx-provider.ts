@@ -1,4 +1,10 @@
-import type { FactorySandboxConfig, SandboxNameStrategy, StaffConfig } from '@hro-kit/schemas';
+import type {
+  AuthMode,
+  FactorySandboxConfig,
+  SandboxNameStrategy,
+  SbxAgent,
+  StaffConfig,
+} from '@hro-kit/schemas';
 import {
   doesMountMatchWorkspace,
   extractMountedWorkspacesFromSbxInspect,
@@ -19,6 +25,8 @@ import {
   type SandboxProvider,
 } from './types.js';
 
+export const DEFAULT_ANTIGRAVITY_SBX_KIT = 'docker.io/sbx/antigravity-kit:latest';
+
 export const SBX_WINDOWS_INSTALL_INSTRUCTIONS = [
   'Install Docker Sandboxes (sbx) on Windows:',
   '  winget install Docker.sbx',
@@ -26,12 +34,13 @@ export const SBX_WINDOWS_INSTALL_INSTRUCTIONS = [
   '  sbx --version',
   'Authenticate Docker account (if required by your sbx version):',
   '  sbx login',
-  'Authenticate Antigravity ONCE inside the staff sandbox (shared by all 4 agents & models):',
+  'Authenticate your agent CLI ONCE inside the staff sandbox (shared by all agents & models):',
   '  pnpm staff auth',
 ];
 
 export interface SbxSandboxProviderOptions {
   defaultWorkspaceRoot?: string;
+  authMode?: AuthMode;
   runner?: SandboxCommandRunner;
   platform?: NodeJS.Platform;
 }
@@ -43,6 +52,7 @@ export class SbxSandboxProvider implements SandboxProvider {
   };
   private readonly baseSandboxName: string;
   private readonly sandboxNameStrategy: SandboxNameStrategy;
+  private readonly sbxAgent: SbxAgent;
   private readonly sbxKit: string;
   private readonly networkPolicy: StaffConfig['sandbox']['networkPolicy'];
   private readonly defaultWorkspaceRoot?: string;
@@ -55,11 +65,22 @@ export class SbxSandboxProvider implements SandboxProvider {
   ) {
     this.baseSandboxName = config.sandboxName;
     this.sandboxNameStrategy = config.sandboxNameStrategy ?? 'per-workspace';
+    this.sbxAgent =
+      config.sbxAgent ??
+      (options.authMode === 'claude-code' ? 'claude' : 'antigravity');
     this.sbxKit = config.sbxKit;
     this.networkPolicy = config.networkPolicy;
     this.defaultWorkspaceRoot = options.defaultWorkspaceRoot;
     this.runner = options.runner ?? DEFAULT_SANDBOX_COMMAND_RUNNER;
     this.platform = options.platform ?? process.platform;
+  }
+
+  private resolveCustomClaudeKit(): string | undefined {
+    const trimmed = this.sbxKit.trim();
+    if (trimmed.length === 0 || trimmed === DEFAULT_ANTIGRAVITY_SBX_KIT) {
+      return undefined;
+    }
+    return trimmed;
   }
 
   resolveSandboxName(workspaceRoot: string): string {
@@ -173,15 +194,28 @@ export class SbxSandboxProvider implements SandboxProvider {
       return;
     }
 
-    const createArgs = [
-      'create',
-      '--name',
-      effectiveName,
-      '--kit',
-      this.sbxKit,
-      'antigravity',
-      workspaceRoot,
-    ];
+    const createArgs =
+      this.sbxAgent === 'claude'
+        ? (() => {
+            const customKit = this.resolveCustomClaudeKit();
+            return [
+              'create',
+              '--name',
+              effectiveName,
+              ...(customKit ? ['--kit', customKit] : []),
+              'claude',
+              workspaceRoot,
+            ];
+          })()
+        : [
+            'create',
+            '--name',
+            effectiveName,
+            '--kit',
+            this.sbxKit,
+            'antigravity',
+            workspaceRoot,
+          ];
     const createRes = await this.runner.capture('sbx', createArgs, {
       cwd: workspaceRoot,
       timeoutMs: 180_000,
@@ -203,9 +237,9 @@ export class SbxSandboxProvider implements SandboxProvider {
   }
 
   /**
-   * Launches interactive Antigravity inside the persistent sbx microVM so the user
-   * completes Google OAuth ONCE. All staff roles then reuse that single OAuth session
-   * via `sbx exec -i <sandboxName> agy --output-format json --model <role-model> ...`.
+   * Launches the configured interactive agent CLI (`agy` or `claude`) inside the persistent
+   * sbx microVM so the user completes OAuth login ONCE. All staff roles then reuse that
+   * single persisted session via `sbx exec -i <sandboxName> ...`.
    */
   async runInteractiveAuth(workspaceRoot: string): Promise<number> {
     const effectiveName = this.resolveSandboxName(workspaceRoot);
@@ -219,9 +253,26 @@ export class SbxSandboxProvider implements SandboxProvider {
         workspaceRoot,
         inspectRes.stdout
       );
+      const interactiveBin = this.sbxAgent === 'claude' ? 'claude' : 'agy';
       return this.runner.interactive(
         'sbx',
-        ['exec', '-it', effectiveName, 'agy'],
+        ['exec', '-it', effectiveName, interactiveBin],
+        workspaceRoot
+      );
+    }
+
+    if (this.sbxAgent === 'claude') {
+      const customKit = this.resolveCustomClaudeKit();
+      return this.runner.interactive(
+        'sbx',
+        [
+          'run',
+          '--name',
+          effectiveName,
+          ...(customKit ? ['--kit', customKit] : []),
+          'claude',
+          workspaceRoot,
+        ],
         workspaceRoot
       );
     }

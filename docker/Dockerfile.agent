@@ -1,5 +1,8 @@
 # Hardened non-root fallback container image for teams running provider="docker"
-# (Default local workflow uses Docker Sandboxes `sbx` with docker.io/sbx/antigravity-kit:latest)
+# Supports both:
+#   - auth.mode="api-gateway" (sandboxed Node.js LLM worker with env-injected API key)
+#   - auth.mode="claude-code" (native Claude Code CLI with persisted /home/agent volume or ANTHROPIC_API_KEY)
+# (Default local workflow uses Docker Sandboxes `sbx` with Antigravity kit or built-in `claude` agent)
 FROM node:22-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -7,6 +10,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
   && rm -rf /var/lib/apt/lists/*
+
+# Install Claude Code CLI globally (no credentials baked into image; auth persists via mounted /home/agent volume)
+RUN npm install -g @anthropic-ai/claude-code \
+  && npm cache clean --force
 
 RUN useradd -m -u 10001 -s /bin/bash agent \
   && mkdir -p /workspace /home/agent \

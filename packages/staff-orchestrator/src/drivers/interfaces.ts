@@ -2,6 +2,7 @@ import type {
   AgentManifest,
   AgentMessage,
   AuditEvent,
+  AuthMode,
   AutonomyMode,
   CheckpointState,
   ExecutionReport,
@@ -182,7 +183,7 @@ export interface CreateCheckpointParams {
   workflow: WorkflowGraphIR;
   autonomyMode: AutonomyMode;
   baseRef?: string;
-  authMode: 'antigravity-oauth' | 'api-gateway';
+  authMode: AuthMode;
   sandboxProvider: string;
 }
 

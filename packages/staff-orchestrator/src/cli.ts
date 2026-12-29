@@ -64,7 +64,7 @@ Commands:
   agents                          List built-in and custom (.sdlc/agents/*.yaml|json) agent manifests
   workflows [workflow-id]         List compiled workflow graphs or inspect a workflow's DAG & gates
   eval [options]                  Run multi-scenario Workflow Evaluation Harness (simulated or live)
-  auth                            Sign in ONCE via Google OAuth inside the isolated sbx sandbox
+  auth                            Sign in ONCE via OAuth / CLI login (Antigravity or Claude Code) inside the isolated sandbox
   models                          List models available through your authenticated sandbox driver
   start --goal "<text>"           Start a composable workflow run (default: pm-arch-exec or config)
   resume <run-id>                 Resume a paused, awaiting_approval, or failed run from checkpoint
@@ -458,6 +458,32 @@ export async function runStaffCli(
     const effectiveSandboxName =
       factory.drivers.sandbox.resolveSandboxName?.(workspaceRoot) ??
       factory.environment.config.sandbox.sandboxName;
+    if (authCfg.mode === 'claude-code') {
+      const sandboxCfg = factory.environment.config.sandbox;
+      if (sandboxCfg.provider === 'docker') {
+        const authVolumeName = resolveDockerAuthVolumeName(sandboxCfg);
+        io.writeStdout(
+          [
+            `\nLaunching hardened Docker container (${sandboxCfg.dockerImage}) for ONE-TIME Claude Code login.`,
+            `Persisted auth volume: "${authVolumeName}" -> /home/agent (shared across ephemeral runs).`,
+            '1. Complete the Claude Code sign-in flow inside the interactive `claude` session.',
+            '2. Once authenticated, exit (/exit). All built-in and custom agents will reuse this persisted session.',
+            '   (Alternatively, export ANTHROPIC_API_KEY in your shell to authenticate without interactive OAuth.)\n',
+          ].join('\n')
+        );
+      } else {
+        io.writeStdout(
+          [
+            `\nLaunching isolated sbx Claude sandbox "${effectiveSandboxName}" for ONE-TIME Claude Code login.`,
+            '1. Complete the Claude Code sign-in flow in your browser (or skip any API key prompt to use your Claude subscription OAuth).',
+            '2. Once Claude Code is authenticated, exit (/exit). All built-in and custom agents will share this single session.',
+            '   (If you prefer API billing via the sbx host proxy, run: sbx secret set anthropic)\n',
+          ].join('\n')
+        );
+      }
+      return factory.drivers.sandbox.runInteractiveAuth(workspaceRoot);
+    }
+
     io.writeStdout(
       [
         `\nLaunching isolated sbx sandbox "${effectiveSandboxName}" for ONE-TIME Google OAuth login.`,

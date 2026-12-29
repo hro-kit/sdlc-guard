@@ -1,0 +1,85 @@
+# Example SDLC Staff configuration: Native Claude Code CLI (`claude`)
+#
+# Runs the native `claude` CLI directly inside an isolated sandbox:
+#   - Default: Docker Sandboxes (`sbx`) built-in `claude` microVM (`provider: sbx`)
+#   - Fallback: Hardened non-root Docker container (`provider: docker`, `docker/Dockerfile.agent`)
+#
+# Quick start (sbx — recommended):
+#   1. Copy this file to .sdlc/config.yaml (gitignored locally):
+#        cp .sdlc/examples/claude-code.config.yaml .sdlc/config.yaml
+#   2. Authenticate ONCE inside the isolated sandbox:
+#        pnpm staff auth
+#      (Or configure an Anthropic API key via `sbx secret set anthropic`.)
+#   3. Optional: adjust per-role model aliases below (`opus`, `sonnet`, `haiku`,
+#      or full Anthropic model IDs such as `claude-opus-4-6` / `claude-sonnet-4-6`,
+#      or `""` to use Claude Code's default model).
+#
+# Quick start (Docker Engine fallback):
+#   1. Build the hardened image (includes `@anthropic-ai/claude-code`):
+#        docker build -t sdlc-staff-agent:local -f docker/Dockerfile.agent .
+#   2. Change `sandbox.provider` below from `sbx` to `docker`.
+#   3. Run `pnpm staff auth` once to persist OAuth credentials in the shared
+#      `/home/agent` Docker volume (or export `ANTHROPIC_API_KEY` in your shell).
+
+version: "2"
+projectName: "<PROJECT_NAME>"
+defaultWorkflow: pm-arch-exec
+defaultAutonomy: risk-gated
+
+sandbox:
+  # Default: Docker Sandboxes (`sbx`). Set to "docker" for Docker Engine fallback.
+  provider: sbx
+  sandboxName: sdlc-staff-workspace
+  # Uses sbx's built-in Claude agent image; leave sbxKit as "" unless supplying a custom kit mixin.
+  sbxAgent: claude
+  sbxKit: ""
+  networkPolicy: balanced
+  dockerImage: "sdlc-staff-agent:local"
+  strictReadOnlyGuard: true
+
+auth:
+  mode: claude-code
+  apiProvider: anthropic
+  apiBaseUrl: ""
+  apiKeyEnvVar: ANTHROPIC_API_KEY
+  sbxSecretName: anthropic
+
+# Use Claude Code aliases ("opus", "sonnet", "haiku"), "" for default,
+# or full Anthropic model IDs from https://docs.anthropic.com/en/docs/about-claude/models
+agents:
+  product-manager:
+    id: product-manager
+    model: "opus"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  architect:
+    id: architect
+    model: "opus"
+    reasoningEffort: xhigh
+    maxTurns: 20
+    timeoutSeconds: 2400
+  planner:
+    id: planner
+    model: "opus"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  executor:
+    id: executor
+    model: "sonnet"
+    reasoningEffort: medium
+    maxTurns: 40
+    timeoutSeconds: 0
+  security-reviewer:
+    id: security-reviewer
+    model: "opus"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200
+  qa-reviewer:
+    id: qa-reviewer
+    model: "sonnet"
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200

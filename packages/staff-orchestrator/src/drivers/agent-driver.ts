@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { FactoryAuthConfig, StaffRole } from '@hro-kit/schemas';
 import {
+  extractEnvelopeCostUsd,
   extractEnvelopeTokenUsage,
   extractStructuredJson,
   type AgentRuntime,
@@ -113,6 +114,139 @@ export class AntigravityOAuthDriver implements AgentDriver {
       );
     }
     return res.stdout.trim();
+  }
+}
+
+/**
+ * First-party native Claude Code CLI (`claude`) `AgentDriver` executing strictly
+ * inside the isolated `SandboxProvider` (`sbx` Claude microVM or hardened Docker).
+ */
+export class ClaudeCodeDriver implements AgentDriver {
+  readonly id = 'claude-code';
+  readonly nativelyLoadsWorkspaceInstructions = true;
+
+  constructor(
+    private readonly sandbox: SandboxProvider,
+    private readonly authConfig?: FactoryAuthConfig
+  ) {}
+
+  async invoke(request: AgentInvokeRequest): Promise<AgentInvokeResult> {
+    const args: string[] = [
+      'claude',
+      '-p',
+      '--output-format',
+      'json',
+      '--json-schema',
+      JSON.stringify(request.jsonSchema),
+      '--no-session-persistence',
+      '--max-turns',
+      String(request.agent.maxTurns),
+      '--effort',
+      request.agent.reasoningEffort,
+    ];
+
+    const trimmedModel = request.agent.model.trim();
+    if (trimmedModel.length > 0) {
+      args.push('--model', trimmedModel);
+    }
+
+    if (!request.agent.canMutateWorkspace) {
+      args.push(
+        '--permission-mode',
+        'plan',
+        '--disallowedTools',
+        'Edit,Write,NotebookEdit,Bash'
+      );
+    } else if (request.agent.executionMode === 'auto') {
+      args.push('--dangerously-skip-permissions');
+    } else if (request.agent.executionMode === 'accept-edits') {
+      args.push('--permission-mode', 'acceptEdits');
+    } else if (request.agent.executionMode === 'plan') {
+      args.push('--permission-mode', 'plan');
+    }
+
+    const readOnlyReminder = request.agent.canMutateWorkspace
+      ? ''
+      : '\nIMPORTANT: You are in headless read-only plan mode. Do NOT execute shell/bash commands or edit files; rely on the provided context and read-only file inspection.';
+
+    const combinedPrompt = [
+      '=== SYSTEM ROLE INSTRUCTIONS ===',
+      request.systemPrompt,
+      '',
+      '=== TASK & UPSTREAM CONTEXT ===',
+      request.userPrompt,
+      '',
+      'IMPORTANT: Return ONLY valid JSON conforming strictly to the provided JSON Schema.' +
+        readOnlyReminder,
+    ].join('\n');
+
+    const forwardedEnv: Record<string, string> = {};
+    if (process.env.ANTHROPIC_API_KEY) {
+      forwardedEnv.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+    }
+    const configuredKeyVar = this.authConfig?.apiKeyEnvVar?.trim();
+    if (
+      configuredKeyVar &&
+      configuredKeyVar !== 'GEMINI_API_KEY' &&
+      process.env[configuredKeyVar]
+    ) {
+      forwardedEnv[configuredKeyVar] = process.env[configuredKeyVar]!;
+    }
+
+    const result = await this.sandbox.exec(args, {
+      workspaceRoot: request.workspaceRoot,
+      ...(request.workingSubdir !== undefined
+        ? { workingSubdir: request.workingSubdir }
+        : {}),
+      readOnlyWorkspace: !request.agent.canMutateWorkspace,
+      ...(Object.keys(forwardedEnv).length > 0 ? { env: forwardedEnv } : {}),
+      stdin: combinedPrompt,
+      timeoutSeconds: request.agent.timeoutSeconds,
+    });
+
+    if (result.exitCode !== 0) {
+      const combinedErr = `${result.stderr}\n${result.stdout}`.toLowerCase();
+      const authHint =
+        combinedErr.includes('auth') ||
+        combinedErr.includes('login') ||
+        combinedErr.includes('oauth') ||
+        combinedErr.includes('api key') ||
+        combinedErr.includes('unauthorized')
+          ? 'Hint: If not authenticated yet, run "pnpm staff auth" once to sign in to Claude Code inside the sandbox (or configure "sbx secret set anthropic").\n'
+          : '';
+      throw new Error(
+        `Claude Code sandbox execution failed for node "${request.nodeId}" / agent "${request.agent.id}" (exit ${result.exitCode}).\n` +
+          authHint +
+          `stderr:\n${result.stderr}\nstdout:\n${result.stdout.slice(0, 800)}`
+      );
+    }
+
+    const tokenUsage = extractEnvelopeTokenUsage(result.stdout);
+    const estimatedCostUsd = extractEnvelopeCostUsd(result.stdout);
+    const parsedJson = extractStructuredJson(result.stdout);
+
+    return {
+      rawOutput: result.stdout,
+      parsedJson,
+      driverId: this.id,
+      modelUsed: trimmedModel || 'claude-code-default',
+      durationMs: result.durationMs,
+      stderr: result.stderr,
+      ...(tokenUsage !== undefined ? { tokenUsage } : {}),
+      ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
+    };
+  }
+
+  async listAvailableModels(_workspaceRoot: string): Promise<string> {
+    return [
+      'Auth mode: claude-code (native Claude Code CLI inside isolated sandbox)',
+      'Configure per-agent models in .sdlc/config.yaml or .sdlc/agents/*.yaml using Claude Code aliases or full Anthropic model IDs:',
+      '  - Aliases:  sonnet, opus, haiku (or leave "" for Claude Code default)',
+      '  - Full IDs: e.g. claude-sonnet-4-6, claude-opus-4-6, claude-haiku-4-5',
+      'Authentication setup (one-time inside sandbox):',
+      '  - Interactive OAuth / subscription login: pnpm staff auth',
+      '  - Or sbx API credential proxy:            sbx secret set anthropic',
+    ].join('\n');
   }
 }
 
@@ -236,7 +370,7 @@ export class AgentRuntimeAdapter implements AgentDriver {
   ) {
     this.id = id ?? runtime.mode;
     this.nativelyLoadsWorkspaceInstructions =
-      runtime.mode === 'antigravity-oauth';
+      runtime.mode === 'antigravity-oauth' || runtime.mode === 'claude-code';
   }
 
   async invoke(request: AgentInvokeRequest): Promise<AgentInvokeResult> {
@@ -268,6 +402,7 @@ export class AgentRuntimeAdapter implements AgentDriver {
     });
 
     const tokenUsage = extractEnvelopeTokenUsage(res.rawOutput);
+    const estimatedCostUsd = extractEnvelopeCostUsd(res.rawOutput);
     return {
       rawOutput: res.rawOutput,
       parsedJson: res.parsedJson,
@@ -276,6 +411,7 @@ export class AgentRuntimeAdapter implements AgentDriver {
       durationMs: res.durationMs,
       stderr: res.stderr,
       ...(tokenUsage !== undefined ? { tokenUsage } : {}),
+      ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
     };
   }
 

@@ -180,9 +180,9 @@ Read-only roles are enforced both by execution mode and by a workspace mutation 
 ### Basic Workflow
 
 ```bash
-# 1. Copy a provider config template to .sdlc/config.yaml (gitignored) and fill in model placeholders
-cp .sdlc/examples/claude.config.yaml .sdlc/config.yaml
-# Templates available: antigravity, claude, codex, grok, gemini-api
+# 1. Copy a provider config template to .sdlc/config.yaml (gitignored) and adjust model settings
+cp .sdlc/examples/claude-code.config.yaml .sdlc/config.yaml
+# Templates available: antigravity, claude-code, claude, codex, grok, gemini-api
 
 # 2. Check sandbox health and configured agent models/timeouts
 pnpm staff doctor
@@ -212,7 +212,7 @@ pnpm staff start --goal "..." --executor-timeout unlimited
 pnpm staff resume <run-id> --timeout 3600 --executor-timeout 0
 ```
 
-See [docs/staff-setup.md](./docs/staff-setup.md) for full Docker Sandbox (`sbx`) installation, Docker fallback, and authentication setup (single Google OAuth or enterprise API gateway).
+See [docs/staff-setup.md](./docs/staff-setup.md) for full Docker Sandbox (`sbx`) installation, Docker fallback, and authentication setup (Antigravity OAuth, native Claude Code CLI, or enterprise API gateway).
 
 ---
 
@@ -234,7 +234,7 @@ packages/
 docker/                Hardened container definition for Docker fallback mode
 docs/                  Setup and operational guides
 .sdlc/
-  examples/            Provider config templates with model placeholders (Antigravity, Claude, Codex, Grok, Gemini API)
+  examples/            Provider config templates (Antigravity, Claude Code CLI, Claude API, Codex, Grok, Gemini API)
 ```
 
 ---

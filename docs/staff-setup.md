@@ -55,18 +55,19 @@ Personal staff configs (`.sdlc/config.yaml`, `.sdlc/staff.config.json`) are **gi
 | Template | Provider / Auth Mode | Secret / Env Var |
 | --- | --- | --- |
 | `.sdlc/examples/antigravity.config.yaml` | Antigravity (`antigravity-oauth`) | One-time `pnpm staff auth` OAuth login |
+| `.sdlc/examples/claude-code.config.yaml` | Native Claude Code CLI (`claude-code`, `sbx` Claude microVM or Docker fallback) | One-time `pnpm staff auth` login, `sbx secret set anthropic`, or `ANTHROPIC_API_KEY` |
 | `.sdlc/examples/claude.config.yaml` | Anthropic / Claude (`api-gateway`, `anthropic`) | `sbx secret set anthropic` / `ANTHROPIC_API_KEY` |
 | `.sdlc/examples/codex.config.yaml` | OpenAI / Codex (`api-gateway`, `openai`) | `sbx secret set openai` / `OPENAI_API_KEY` |
 | `.sdlc/examples/grok.config.yaml` | xAI / Grok (`api-gateway`, `openai-compatible` → `https://api.x.ai/v1`) | `sbx secret set xai` / `XAI_API_KEY` |
 | `.sdlc/examples/gemini-api.config.yaml` | Google Gemini (`api-gateway`, `gemini`) | `sbx secret set google` / `GEMINI_API_KEY` |
 
-Copy the template that matches your provider to `.sdlc/config.yaml` and replace the `<..._MODEL>` placeholders with current model IDs:
+Copy the template that matches your provider to `.sdlc/config.yaml` and adjust model aliases or `<..._MODEL>` placeholders as needed:
 
 ```powershell
-Copy-Item .sdlc/examples/claude.config.yaml .sdlc/config.yaml
+Copy-Item .sdlc/examples/claude-code.config.yaml .sdlc/config.yaml
 ```
 
-*(Note: Claude, OpenAI/Codex, and Grok currently run through the sandboxed `api-gateway` worker using their respective APIs rather than native `claude`/`codex` CLI OAuth drivers.)*
+*(Note: Antigravity (`agy`) and Claude Code (`claude`) run via first-class native CLI drivers inside the sandbox; OpenAI/Codex, Grok, Gemini API, and Anthropic Messages API run through the sandboxed `api-gateway` worker.)*
 
 ---
 
@@ -92,7 +93,24 @@ pnpm staff models
 ```
 Update `agents.<role>.model` in `.sdlc/config.yaml` if you want to pin specific model names returned by `pnpm staff models` (leave `""` to use Antigravity's default model for a role, or set a lighter/faster coding model for `executor` vs a stronger reasoning model for `architect`).
 
-### Mode B: Single API Key / Unified LLM Gateway (`api-gateway`)
+### Mode B: Native Claude Code CLI (`claude-code` in `sbx` or Docker Fallback)
+Run the native `claude` CLI directly inside an isolated sandbox with structured JSON Schema enforcement, read-only tool blocking for planning/review roles, and automatic cost/token telemetry:
+
+1. Copy `.sdlc/examples/claude-code.config.yaml` to `.sdlc/config.yaml` (`auth.mode: claude-code`, `sandbox.sbxAgent: claude`, `sandbox.sbxKit: ""`).
+2. **With `sbx` (recommended):**
+   ```powershell
+   pnpm staff auth
+   ```
+   This creates/launches an isolated `sbx` built-in `claude` microVM (`sbx run --name <sandbox> claude <workspace>`) so you sign in once via Claude OAuth (or configure API billing with `sbx secret set anthropic`).
+3. **With Docker fallback (`provider: "docker"`):**
+   Build the hardened non-root image (which installs `@anthropic-ai/claude-code` with zero baked-in secrets):
+   ```powershell
+   docker build -t sdlc-staff-agent:local -f docker/Dockerfile.agent .
+   ```
+   Set `sandbox.provider: docker` in `.sdlc/config.yaml`, then run `pnpm staff auth` once to sign in inside the container (credentials persist in the shared `${sandboxName}-home` Docker volume mounted at `/home/agent`), or export `ANTHROPIC_API_KEY` in your shell.
+4. Configure per-role models in `.sdlc/config.yaml` using Claude Code aliases (`opus`, `sonnet`, `haiku`), `""` for default, or full Anthropic model IDs (`pnpm staff models` prints available options).
+
+### Mode C: Single API Key / Unified LLM Gateway (`api-gateway`)
 For Anthropic/Claude, OpenAI/Codex, xAI/Grok, Gemini API, or a single corporate OAuth/OIDC LLM Gateway (LiteLLM, OpenRouter, Vertex/Bedrock gateway):
 1. Start from one of the `api-gateway` templates in `.sdlc/examples/` and copy it to `.sdlc/config.yaml`, replacing the `<..._MODEL>` placeholders with current model IDs.
    Supported `apiProvider` values: `"gemini"`, `"anthropic"`, `"openai"`, `"openai-compatible"` (for xAI Grok or a corporate gateway endpoint via `apiBaseUrl`).
