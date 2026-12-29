@@ -76,6 +76,33 @@ function listDeclarativeFiles(dirPath: string): string[] {
     .sort();
 }
 
+export function validateSafeInstructionFilePaths(
+  paths: readonly string[] | undefined,
+  ownerLabel: string
+): void {
+  if (!paths) return;
+  for (const relPath of paths) {
+    if (relPath.includes('\0')) {
+      throw new Error(`Invalid NUL byte in ${ownerLabel}: "${relPath}"`);
+    }
+    const trimmed = relPath.trim();
+    if (trimmed.length === 0) {
+      throw new Error(`Empty path in ${ownerLabel}`);
+    }
+    if (path.isAbsolute(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+      throw new Error(
+        `Security error in ${ownerLabel}: path "${relPath}" must be relative to workspaceRoot`
+      );
+    }
+    const normalized = path.posix.normalize(trimmed.replace(/\\/g, '/'));
+    if (normalized === '..' || normalized.startsWith('../')) {
+      throw new Error(
+        `Security error in ${ownerLabel}: path "${relPath}" escapes workspaceRoot`
+      );
+    }
+  }
+}
+
 export function validateSafeWriteGlobs(
   globs: readonly string[] | undefined,
   ownerLabel: string
@@ -348,6 +375,10 @@ export function loadFactoryConfig(
     } else {
       sourceVersion = '2';
       baseFactoryConfig = FactoryConfigSchema.parse(parsedRaw);
+      validateSafeInstructionFilePaths(
+        baseFactoryConfig.context.instructionFiles,
+        'context.instructionFiles'
+      );
     }
   } else {
     baseFactoryConfig = FactoryConfigSchema.parse({});

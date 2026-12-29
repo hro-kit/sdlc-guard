@@ -19,6 +19,7 @@ import type {
  */
 export class AntigravityOAuthDriver implements AgentDriver {
   readonly id = 'antigravity-oauth';
+  readonly nativelyLoadsWorkspaceInstructions = true;
 
   constructor(private readonly sandbox: SandboxProvider) {}
 
@@ -123,6 +124,7 @@ export class AntigravityOAuthDriver implements AgentDriver {
  */
 export class ApiGatewayDriver implements AgentDriver {
   readonly id = 'api-gateway';
+  readonly nativelyLoadsWorkspaceInstructions = false;
 
   constructor(
     private readonly sandbox: SandboxProvider,
@@ -226,12 +228,15 @@ export class ApiGatewayDriver implements AgentDriver {
  */
 export class AgentRuntimeAdapter implements AgentDriver {
   readonly id: string;
+  readonly nativelyLoadsWorkspaceInstructions: boolean;
 
   constructor(
     private readonly runtime: AgentRuntime,
     id?: string
   ) {
     this.id = id ?? runtime.mode;
+    this.nativelyLoadsWorkspaceInstructions =
+      runtime.mode === 'antigravity-oauth';
   }
 
   async invoke(request: AgentInvokeRequest): Promise<AgentInvokeResult> {

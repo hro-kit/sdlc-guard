@@ -7,7 +7,7 @@
  *   only local JSON Pointer `$ref`s (`#/...`) are resolved with cycle + max-depth bounds.
  * - Regex `pattern` length is capped (<= 256 chars) to bound regex complexity.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import {
   ArchitectureSpecSchema,
@@ -48,6 +48,19 @@ export const MARKDOWN_WRAPPER_JSON_SCHEMA: Record<string, unknown> = {
   },
 };
 
+function isPathInsideRoot(root: string, target: string): boolean {
+  const compareRoot = process.platform === 'win32' ? root.toLowerCase() : root;
+  const compareTarget =
+    process.platform === 'win32' ? target.toLowerCase() : target;
+  if (compareTarget === compareRoot) {
+    return true;
+  }
+  const prefix = compareRoot.endsWith(path.sep)
+    ? compareRoot
+    : `${compareRoot}${path.sep}`;
+  return compareTarget.startsWith(prefix);
+}
+
 export function resolveConfinedFilePath(
   workspaceRoot: string,
   relPath: string,
@@ -63,13 +76,19 @@ export function resolveConfinedFilePath(
   }
   const normalizedRoot = path.resolve(workspaceRoot);
   const resolved = path.resolve(normalizedRoot, relPath);
-  if (
-    resolved !== normalizedRoot &&
-    !resolved.startsWith(`${normalizedRoot}${path.sep}`)
-  ) {
+  if (!isPathInsideRoot(normalizedRoot, resolved)) {
     throw new Error(
       `Security error in ${fieldLabel}: path "${relPath}" escapes workspaceRoot`
     );
+  }
+  if (existsSync(normalizedRoot) && existsSync(resolved)) {
+    const realRoot = realpathSync(normalizedRoot);
+    const realTarget = realpathSync(resolved);
+    if (!isPathInsideRoot(realRoot, realTarget)) {
+      throw new Error(
+        `Security error in ${fieldLabel}: symlink "${relPath}" resolves outside workspaceRoot`
+      );
+    }
   }
   return resolved;
 }

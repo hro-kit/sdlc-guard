@@ -317,6 +317,21 @@ export const FactoryAuthConfigSchema = z.object({
 });
 export type FactoryAuthConfig = z.infer<typeof FactoryAuthConfigSchema>;
 
+export const DEFAULT_WORKSPACE_INSTRUCTION_FILES = ['AGENTS.md'] as const;
+export const DEFAULT_INSTRUCTION_MAX_CHARS = 24_000;
+
+export const FactoryContextConfigSchema = z.object({
+  instructionFiles: z
+    .array(z.string().min(1))
+    .default([...DEFAULT_WORKSPACE_INSTRUCTION_FILES]),
+  maxInstructionChars: z
+    .number()
+    .int()
+    .positive()
+    .default(DEFAULT_INSTRUCTION_MAX_CHARS),
+});
+export type FactoryContextConfig = z.infer<typeof FactoryContextConfigSchema>;
+
 export const FactoryConfigSchema = z.object({
   version: z.literal('2').default('2'),
   projectName: z.string().min(1).default('sdlc-project'),
@@ -324,6 +339,7 @@ export const FactoryConfigSchema = z.object({
   defaultAutonomy: AutonomyModeSchema.default('risk-gated'),
   sandbox: FactorySandboxConfigSchema.default({}),
   auth: FactoryAuthConfigSchema.default({}),
+  context: FactoryContextConfigSchema.default({}),
   agents: z.record(AgentIdSchema, AgentManifestInputSchema).default({}),
   workflows: z.record(WorkflowIdSchema, WorkflowDefinitionSchema).default({}),
 });
