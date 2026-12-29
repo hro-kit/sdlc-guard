@@ -157,29 +157,112 @@ export async function spawnCapture(
   } = {}
 ): Promise<SandboxExecResult> {
   const startedAt = Date.now();
+  const MAX_NODE_TIMEOUT_MS = 2_147_483_647;
+  const effectiveTimeoutMs =
+    options.timeoutMs && options.timeoutMs > 0
+      ? Math.min(options.timeoutMs, MAX_NODE_TIMEOUT_MS)
+      : 0;
+  // On POSIX, spawn timed commands in their own process group so a timeout kills
+  // grandchildren (e.g. `node` spawned by `sh -lc`) that would otherwise keep
+  // inherited stdout/stderr pipes open and stall the `close` event.
+  const useProcessGroup =
+    process.platform !== 'win32' && effectiveTimeoutMs > 0;
+
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, {
       cwd: options.cwd,
       env: options.env ?? process.env,
       stdio: ['pipe', 'pipe', 'pipe'],
+      detached: useProcessGroup,
       windowsHide: true,
     });
 
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let settled = false;
+    let forceSettleTimer: NodeJS.Timeout | undefined;
 
-    const MAX_NODE_TIMEOUT_MS = 2_147_483_647;
-    const effectiveTimeoutMs =
-      options.timeoutMs && options.timeoutMs > 0
-        ? Math.min(options.timeoutMs, MAX_NODE_TIMEOUT_MS)
-        : 0;
+    const buildTimeoutResult = (): SandboxExecResult => {
+      const timeoutSecs = Math.round(effectiveTimeoutMs / 1000);
+      return {
+        exitCode: 124,
+        stdout,
+        stderr: `${stderr}\n[sandbox] Command timed out after ${timeoutSecs}s (${effectiveTimeoutMs}ms). Increase roles.<role>.timeoutSeconds in .sdlc/staff.config.json (set 0 for unlimited) or pass --executor-timeout 0.`.trim(),
+        durationMs: Date.now() - startedAt,
+      };
+    };
+
+    const cleanupTimers = (): void => {
+      if (timer) clearTimeout(timer);
+      if (forceSettleTimer) clearTimeout(forceSettleTimer);
+    };
+
+    const finishResolve = (result: SandboxExecResult): void => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      resolve(result);
+    };
+
+    const finishReject = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      reject(err);
+    };
+
+    const killTree = (signal: NodeJS.Signals): void => {
+      if (process.platform === 'win32') {
+        if (child.pid !== undefined) {
+          const tk = spawn(
+            'taskkill',
+            ['/pid', String(child.pid), '/T', '/F'],
+            {
+              stdio: 'ignore',
+              windowsHide: true,
+            }
+          );
+          tk.on('error', () => undefined);
+          tk.unref();
+        }
+        try {
+          child.kill(signal);
+        } catch {
+          // Process may have already exited
+        }
+        return;
+      }
+
+      if (useProcessGroup && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, signal);
+          return;
+        } catch {
+          // Fall back to signaling the direct child if group signaling fails
+        }
+      }
+      try {
+        child.kill(signal);
+      } catch {
+        // Process may have already exited
+      }
+    };
 
     const timer =
       effectiveTimeoutMs > 0
         ? setTimeout(() => {
             timedOut = true;
-            child.kill('SIGTERM');
+            killTree('SIGTERM');
+            forceSettleTimer = setTimeout(() => {
+              killTree('SIGKILL');
+              child.stdout.destroy();
+              child.stderr.destroy();
+              child.stdin.destroy();
+              child.unref();
+              finishResolve(buildTimeoutResult());
+            }, 250);
+            forceSettleTimer.unref();
           }, effectiveTimeoutMs)
         : undefined;
 
@@ -189,25 +272,18 @@ export async function spawnCapture(
     child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString('utf8');
     });
+    child.stdin.on('error', () => undefined);
 
     child.on('error', (err) => {
-      if (timer) clearTimeout(timer);
-      reject(err);
+      finishReject(err);
     });
 
     child.on('close', (code) => {
-      if (timer) clearTimeout(timer);
       if (timedOut) {
-        const timeoutSecs = Math.round(effectiveTimeoutMs / 1000);
-        resolve({
-          exitCode: 124,
-          stdout,
-          stderr: `${stderr}\n[sandbox] Command timed out after ${timeoutSecs}s (${effectiveTimeoutMs}ms). Increase roles.<role>.timeoutSeconds in .sdlc/staff.config.json (set 0 for unlimited) or pass --executor-timeout 0.`.trim(),
-          durationMs: Date.now() - startedAt,
-        });
+        finishResolve(buildTimeoutResult());
         return;
       }
-      resolve({
+      finishResolve({
         exitCode: code ?? 1,
         stdout,
         stderr,
