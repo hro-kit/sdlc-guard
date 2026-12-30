@@ -17,7 +17,9 @@ import {
 } from './config.js';
 import {
   FileSystemCheckpointStore,
+  getHarnessDescriptor,
   InteractiveTerminalGateTransport,
+  resolveSbxAgent,
   type GateTransportDecision,
 } from './drivers/index.js';
 import {
@@ -379,12 +381,23 @@ export async function runStaffCli(
     io.writeStdout(
       `Sandbox Name:     ${effectiveSandboxName} (strategy=${cfg.sandbox.sandboxNameStrategy})\n`
     );
+    if (cfg.sandbox.provider === 'sbx') {
+      io.writeStdout(
+        `sbx Agent:        ${resolveSbxAgent(cfg.sandbox, cfg.auth.mode)}\n`
+      );
+    }
     if (cfg.sandbox.provider === 'docker') {
       io.writeStdout(
         `Docker Auth Vol:  ${resolveDockerAuthVolumeName(cfg.sandbox)}\n`
       );
     }
-    io.writeStdout(`Auth Mode:        ${cfg.auth.mode}\n`);
+    const activeHarness = getHarnessDescriptor(cfg.auth.mode);
+    io.writeStdout(
+      `Auth Mode:        ${cfg.auth.mode}${activeHarness ? ` (${activeHarness.displayName})` : ''}\n`
+    );
+    io.writeStdout(
+      `Drivers Loaded:   ${Array.from(factory.drivers.agentDrivers.keys()).join(', ')}\n`
+    );
     io.writeStdout(
       `Config Source:    ${
         factory.environment.sourceVersion === '1'
@@ -458,26 +471,31 @@ export async function runStaffCli(
     const effectiveSandboxName =
       factory.drivers.sandbox.resolveSandboxName?.(workspaceRoot) ??
       factory.environment.config.sandbox.sandboxName;
-    if (authCfg.mode === 'claude-code') {
+    if (authCfg.mode !== 'antigravity-oauth') {
       const sandboxCfg = factory.environment.config.sandbox;
+      const harness = getHarnessDescriptor(authCfg.mode);
+      const label = harness?.displayName ?? authCfg.mode;
+      const sbxAgent = resolveSbxAgent(sandboxCfg, authCfg.mode);
       if (sandboxCfg.provider === 'docker') {
         const authVolumeName = resolveDockerAuthVolumeName(sandboxCfg);
         io.writeStdout(
           [
-            `\nLaunching hardened Docker container (${sandboxCfg.dockerImage}) for ONE-TIME Claude Code login.`,
+            `\nLaunching hardened Docker container (${sandboxCfg.dockerImage}) for ONE-TIME ${label} login.`,
             `Persisted auth volume: "${authVolumeName}" -> /home/agent (shared across ephemeral runs).`,
-            '1. Complete the Claude Code sign-in flow inside the interactive `claude` session.',
-            '2. Once authenticated, exit (/exit). All built-in and custom agents will reuse this persisted session.',
-            '   (Alternatively, export ANTHROPIC_API_KEY in your shell to authenticate without interactive OAuth.)\n',
+            ...(harness?.authInstructions ?? [
+              'Complete interactive authentication inside the container and exit when done.',
+            ]),
+            '',
           ].join('\n')
         );
       } else {
         io.writeStdout(
           [
-            `\nLaunching isolated sbx Claude sandbox "${effectiveSandboxName}" for ONE-TIME Claude Code login.`,
-            '1. Complete the Claude Code sign-in flow in your browser (or skip any API key prompt to use your Claude subscription OAuth).',
-            '2. Once Claude Code is authenticated, exit (/exit). All built-in and custom agents will share this single session.',
-            '   (If you prefer API billing via the sbx host proxy, run: sbx secret set anthropic)\n',
+            `\nLaunching isolated sbx ${sbxAgent} sandbox "${effectiveSandboxName}" for ONE-TIME ${label} login.`,
+            ...(harness?.authInstructions ?? [
+              'Complete interactive authentication inside the sandbox and exit when done.',
+            ]),
+            '',
           ].join('\n')
         );
       }

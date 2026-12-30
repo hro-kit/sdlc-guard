@@ -279,8 +279,8 @@ nodes:
       .sort();
 
     assert.ok(
-      exampleFiles.length >= 5,
-      `Expected at least 5 provider examples, found: ${exampleFiles.join(', ')}`
+      exampleFiles.length >= 11,
+      `Expected at least 11 provider/harness examples, found: ${exampleFiles.join(', ')}`
     );
 
     for (const file of exampleFiles) {

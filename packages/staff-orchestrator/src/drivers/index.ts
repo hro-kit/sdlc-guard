@@ -12,6 +12,13 @@ import {
   InteractiveTerminalGateTransport,
   LegacyHumanGateAdapter,
 } from './gate-transport.js';
+import {
+  CodexCliDriver,
+  CopilotCliDriver,
+  CursorCliDriver,
+  GeminiCliDriver,
+  OpenCodeDriver,
+} from './harnesses.js';
 import type {
   AgentDriver,
   CheckpointStore,
@@ -30,6 +37,7 @@ import { SpecIntentBridgeAnalyzer, VerifyCliVerifier } from './verifier.js';
 
 export * from './interfaces.js';
 export * from './agent-driver.js';
+export * from './harnesses.js';
 export * from './verifier.js';
 export * from './gate-transport.js';
 export * from './checkpoint-store.js';
@@ -56,7 +64,9 @@ export interface CreateDefaultDriverBundleOptions {
 
 /**
  * Constructs a complete Layer 3 `DriverBundle` wired with first-party OSS defaults,
- * allowing callers to override any individual driver/provider via dependency injection.
+ * registering all built-in native CLI harnesses (`antigravity-oauth`, `claude-code`,
+ * `codex-cli`, `gemini-cli`, `opencode`, `copilot-cli`, `cursor-cli`) and `api-gateway`,
+ * while allowing callers to override any individual driver/provider via dependency injection.
  */
 export function createDefaultDriverBundle(
   options: CreateDefaultDriverBundleOptions
@@ -72,12 +82,19 @@ export function createDefaultDriverBundle(
     new FileSystemCheckpointStore(options.workspaceRoot);
 
   const agentDrivers = new Map<string, AgentDriver>();
-  const oauthDriver = new AntigravityOAuthDriver(sandbox);
-  const claudeCodeDriver = new ClaudeCodeDriver(sandbox, options.config.auth);
-  const gatewayDriver = new ApiGatewayDriver(sandbox, options.config.auth);
-  agentDrivers.set(oauthDriver.id, oauthDriver);
-  agentDrivers.set(claudeCodeDriver.id, claudeCodeDriver);
-  agentDrivers.set(gatewayDriver.id, gatewayDriver);
+  const builtinDrivers: AgentDriver[] = [
+    new AntigravityOAuthDriver(sandbox),
+    new ClaudeCodeDriver(sandbox, options.config.auth),
+    new CodexCliDriver(sandbox, options.config.auth),
+    new GeminiCliDriver(sandbox, options.config.auth),
+    new OpenCodeDriver(sandbox, options.config.auth),
+    new CopilotCliDriver(sandbox, options.config.auth),
+    new CursorCliDriver(sandbox, options.config.auth),
+    new ApiGatewayDriver(sandbox, options.config.auth),
+  ];
+  for (const driver of builtinDrivers) {
+    agentDrivers.set(driver.id, driver);
+  }
 
   if (options.agentDrivers) {
     for (const customDriver of options.agentDrivers) {
@@ -129,11 +146,16 @@ export {
   AuditJsonlTelemetrySink,
   AutoPolicyGate,
   ClaudeCodeDriver,
+  CodexCliDriver,
+  CopilotCliDriver,
+  CursorCliDriver,
   FileSystemCheckpointStore,
+  GeminiCliDriver,
   InMemoryTelemetrySink,
   InteractiveTerminalGateTransport,
   LegacyHumanGateAdapter,
   LifecycleEventBus,
+  OpenCodeDriver,
   SpecIntentBridgeAnalyzer,
   VerifyCliVerifier,
 };

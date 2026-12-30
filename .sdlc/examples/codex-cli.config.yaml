@@ -1,0 +1,77 @@
+# Example SDLC Staff configuration: Native OpenAI Codex CLI (`codex exec`)
+#
+# Runs OpenAI's official `codex exec` CLI directly inside an isolated sandbox:
+#   - Default: Docker Sandboxes (`sbx`) built-in `codex` microVM (`provider: sbx`)
+#   - Fallback: Hardened non-root Docker container (`provider: docker`)
+#
+# Uses native `--output-schema`, `--sandbox read-only|workspace-write`,
+# `--json` NDJSON telemetry, and `-c model_reasoning_effort=...`.
+#
+# Quick start:
+#   1. Copy this file to <target-repo>/.sdlc/config.yaml (gitignored locally):
+#        cp .sdlc/examples/codex-cli.config.yaml /path/to/target-repo/.sdlc/config.yaml
+#   2. Authenticate ONCE inside the isolated sandbox:
+#        pnpm staff auth --workspace /path/to/target-repo
+#      (or configure an API key via `sbx secret set openai` / OPENAI_API_KEY)
+#   3. Optional: replace "" below with specific OpenAI / Codex model IDs from
+#      https://platform.openai.com/docs/models
+
+version: "2"
+projectName: "<PROJECT_NAME>"
+defaultWorkflow: pm-arch-exec
+defaultAutonomy: risk-gated
+
+sandbox:
+  provider: sbx
+  sandboxName: sdlc-staff-workspace
+  sbxAgent: codex
+  sbxKit: ""
+  networkPolicy: balanced
+  dockerImage: "sdlc-staff-agent:local"
+  strictReadOnlyGuard: true
+
+auth:
+  mode: codex-cli
+  apiProvider: openai
+  apiBaseUrl: ""
+  apiKeyEnvVar: OPENAI_API_KEY
+  sbxSecretName: openai
+
+# Leave model as "" to use Codex's default model, or pin specific model IDs.
+agents:
+  product-manager:
+    id: product-manager
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  architect:
+    id: architect
+    model: ""
+    reasoningEffort: xhigh
+    maxTurns: 20
+    timeoutSeconds: 2400
+  planner:
+    id: planner
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  executor:
+    id: executor
+    model: ""
+    reasoningEffort: medium
+    maxTurns: 40
+    timeoutSeconds: 0
+  security-reviewer:
+    id: security-reviewer
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200
+  qa-reviewer:
+    id: qa-reviewer
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200

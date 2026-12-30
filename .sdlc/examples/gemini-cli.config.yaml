@@ -1,0 +1,74 @@
+# Example SDLC Staff configuration: Native Google Gemini CLI (`gemini -p`)
+#
+# Runs Google's official `gemini` CLI inside an isolated Docker Sandbox (`sbx`)
+# microVM using the built-in `gemini` sandbox agent, `--output-format json`,
+# and `--approval-mode`.
+#
+# Quick start:
+#   1. Copy this file to <target-repo>/.sdlc/config.yaml (gitignored locally):
+#        cp .sdlc/examples/gemini-cli.config.yaml /path/to/target-repo/.sdlc/config.yaml
+#   2. Authenticate ONCE inside the isolated sandbox:
+#        pnpm staff auth --workspace /path/to/target-repo
+#      (or configure an API key via `sbx secret set google` / GEMINI_API_KEY)
+#   3. Optional: replace "" below with specific Gemini model IDs from
+#      https://ai.google.dev/gemini-api/docs/models
+
+version: "2"
+projectName: "<PROJECT_NAME>"
+defaultWorkflow: pm-arch-exec
+defaultAutonomy: risk-gated
+
+sandbox:
+  provider: sbx
+  sandboxName: sdlc-staff-workspace
+  sbxAgent: gemini
+  sbxKit: ""
+  networkPolicy: balanced
+  dockerImage: "sdlc-staff-agent:local"
+  strictReadOnlyGuard: true
+
+auth:
+  mode: gemini-cli
+  apiProvider: gemini
+  apiBaseUrl: ""
+  apiKeyEnvVar: GEMINI_API_KEY
+  sbxSecretName: google
+
+# Leave model as "" to use Gemini CLI's default model, or pin specific model IDs.
+agents:
+  product-manager:
+    id: product-manager
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  architect:
+    id: architect
+    model: ""
+    reasoningEffort: xhigh
+    maxTurns: 20
+    timeoutSeconds: 2400
+  planner:
+    id: planner
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  executor:
+    id: executor
+    model: ""
+    reasoningEffort: medium
+    maxTurns: 40
+    timeoutSeconds: 0
+  security-reviewer:
+    id: security-reviewer
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200
+  qa-reviewer:
+    id: qa-reviewer
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200
