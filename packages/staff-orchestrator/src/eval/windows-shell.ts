@@ -58,17 +58,23 @@ const MAX_NODE_TIMEOUT_MS = 2_147_483_647;
 const FORBIDDEN_AGENT_ERROR =
   'Security violation: LocalFixtureSandbox refuses to execute live LLM agent binaries outside an isolated sbx/Docker sandbox.';
 
+const FORBIDDEN_AGENT_BASENAMES = new Set([
+  'agy',
+  'claude',
+  'codex',
+  'gemini',
+  'opencode',
+  'copilot',
+  'cursor-agent',
+]);
+
 export function isForbiddenAgentBinary(bin: string | undefined): boolean {
   if (!bin) {
     return false;
   }
   const base = path.win32.basename(bin).toLowerCase();
-  return (
-    base === 'agy' ||
-    base === 'agy.exe' ||
-    base === 'agy.cmd' ||
-    base === 'agy.bat'
-  );
+  const stem = base.replace(/\.(exe|cmd|bat)$/, '');
+  return FORBIDDEN_AGENT_BASENAMES.has(stem);
 }
 
 /**

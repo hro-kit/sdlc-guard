@@ -402,15 +402,34 @@ describe('@hro-kit/schemas', () => {
     );
   });
 
-  it('validates claude-code AuthModeSchema, SbxAgentSchema, and empty sbxKit while preserving v1/v2 defaults', () => {
-    assert.equal(AuthModeSchema.parse('antigravity-oauth'), 'antigravity-oauth');
-    assert.equal(AuthModeSchema.parse('claude-code'), 'claude-code');
-    assert.equal(AuthModeSchema.parse('api-gateway'), 'api-gateway');
+  it('validates multi-harness AuthModeSchema, SbxAgentSchema, and empty sbxKit while preserving v1/v2 defaults', () => {
+    for (const mode of [
+      'antigravity-oauth',
+      'claude-code',
+      'codex-cli',
+      'gemini-cli',
+      'opencode',
+      'copilot-cli',
+      'cursor-cli',
+      'api-gateway',
+    ] as const) {
+      assert.equal(AuthModeSchema.parse(mode), mode);
+    }
     assert.throws(() => AuthModeSchema.parse('unsupported-mode'));
 
-    assert.equal(SbxAgentSchema.parse('antigravity'), 'antigravity');
-    assert.equal(SbxAgentSchema.parse('claude'), 'claude');
-    assert.throws(() => SbxAgentSchema.parse('codex'));
+    for (const agent of [
+      'antigravity',
+      'claude',
+      'codex',
+      'gemini',
+      'opencode',
+      'copilot',
+      'cursor',
+      'shell',
+    ] as const) {
+      assert.equal(SbxAgentSchema.parse(agent), agent);
+    }
+    assert.throws(() => SbxAgentSchema.parse('unsupported-agent'));
 
     // Default sandbox preserves Antigravity kit default and leaves sbxAgent undefined
     const defaultSandbox = FactorySandboxConfigSchema.parse({});

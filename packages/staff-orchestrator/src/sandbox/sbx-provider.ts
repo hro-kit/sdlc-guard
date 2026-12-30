@@ -6,6 +6,10 @@ import type {
   StaffConfig,
 } from '@hro-kit/schemas';
 import {
+  getInteractiveAuthCommandForSbxAgent,
+  resolveSbxAgent,
+} from '../drivers/harnesses.js';
+import {
   doesMountMatchWorkspace,
   extractMountedWorkspacesFromSbxInspect,
   resolveEffectiveSandboxName,
@@ -65,9 +69,7 @@ export class SbxSandboxProvider implements SandboxProvider {
   ) {
     this.baseSandboxName = config.sandboxName;
     this.sandboxNameStrategy = config.sandboxNameStrategy ?? 'per-workspace';
-    this.sbxAgent =
-      config.sbxAgent ??
-      (options.authMode === 'claude-code' ? 'claude' : 'antigravity');
+    this.sbxAgent = resolveSbxAgent(config, options.authMode);
     this.sbxKit = config.sbxKit;
     this.networkPolicy = config.networkPolicy;
     this.defaultWorkspaceRoot = options.defaultWorkspaceRoot;
@@ -75,7 +77,7 @@ export class SbxSandboxProvider implements SandboxProvider {
     this.platform = options.platform ?? process.platform;
   }
 
-  private resolveCustomClaudeKit(): string | undefined {
+  private resolveCustomKitForBuiltInAgent(): string | undefined {
     const trimmed = this.sbxKit.trim();
     if (trimmed.length === 0 || trimmed === DEFAULT_ANTIGRAVITY_SBX_KIT) {
       return undefined;
@@ -195,27 +197,27 @@ export class SbxSandboxProvider implements SandboxProvider {
     }
 
     const createArgs =
-      this.sbxAgent === 'claude'
-        ? (() => {
-            const customKit = this.resolveCustomClaudeKit();
+      this.sbxAgent === 'antigravity'
+        ? [
+            'create',
+            '--name',
+            effectiveName,
+            '--kit',
+            this.sbxKit.trim() || DEFAULT_ANTIGRAVITY_SBX_KIT,
+            'antigravity',
+            workspaceRoot,
+          ]
+        : (() => {
+            const customKit = this.resolveCustomKitForBuiltInAgent();
             return [
               'create',
               '--name',
               effectiveName,
               ...(customKit ? ['--kit', customKit] : []),
-              'claude',
+              this.sbxAgent,
               workspaceRoot,
             ];
-          })()
-        : [
-            'create',
-            '--name',
-            effectiveName,
-            '--kit',
-            this.sbxKit,
-            'antigravity',
-            workspaceRoot,
-          ];
+          })();
     const createRes = await this.runner.capture('sbx', createArgs, {
       cwd: workspaceRoot,
       timeoutMs: 180_000,
@@ -237,9 +239,9 @@ export class SbxSandboxProvider implements SandboxProvider {
   }
 
   /**
-   * Launches the configured interactive agent CLI (`agy` or `claude`) inside the persistent
-   * sbx microVM so the user completes OAuth login ONCE. All staff roles then reuse that
-   * single persisted session via `sbx exec -i <sandboxName> ...`.
+   * Launches the configured interactive agent CLI (`agy`, `claude`, `codex`, `gemini`,
+   * `opencode`, `copilot`, `cursor-agent`, etc.) inside the persistent sbx microVM so the
+   * user completes OAuth login ONCE. All staff roles then reuse that single persisted session.
    */
   async runInteractiveAuth(workspaceRoot: string): Promise<number> {
     const effectiveName = this.resolveSandboxName(workspaceRoot);
@@ -253,7 +255,7 @@ export class SbxSandboxProvider implements SandboxProvider {
         workspaceRoot,
         inspectRes.stdout
       );
-      const interactiveBin = this.sbxAgent === 'claude' ? 'claude' : 'agy';
+      const interactiveBin = getInteractiveAuthCommandForSbxAgent(this.sbxAgent);
       return this.runner.interactive(
         'sbx',
         ['exec', '-it', effectiveName, interactiveBin],
@@ -261,8 +263,8 @@ export class SbxSandboxProvider implements SandboxProvider {
       );
     }
 
-    if (this.sbxAgent === 'claude') {
-      const customKit = this.resolveCustomClaudeKit();
+    if (this.sbxAgent !== 'antigravity') {
+      const customKit = this.resolveCustomKitForBuiltInAgent();
       return this.runner.interactive(
         'sbx',
         [
@@ -270,7 +272,7 @@ export class SbxSandboxProvider implements SandboxProvider {
           '--name',
           effectiveName,
           ...(customKit ? ['--kit', customKit] : []),
-          'claude',
+          this.sbxAgent,
           workspaceRoot,
         ],
         workspaceRoot
@@ -284,7 +286,7 @@ export class SbxSandboxProvider implements SandboxProvider {
         '--name',
         effectiveName,
         '--kit',
-        this.sbxKit,
+        this.sbxKit.trim() || DEFAULT_ANTIGRAVITY_SBX_KIT,
         'antigravity',
         workspaceRoot,
       ],

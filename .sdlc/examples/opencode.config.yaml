@@ -1,0 +1,77 @@
+# Example SDLC Staff configuration: Native OpenCode (`opencode run`)
+#
+# Runs `opencode run --format json` inside an isolated Docker Sandbox (`sbx`)
+# microVM using the built-in `opencode` sandbox agent (`plan` agent for read-only
+# roles, `build` agent for mutating executors).
+#
+# OpenCode supports 75+ providers (Anthropic, OpenAI, Google, xAI/Grok, OpenRouter,
+# Ollama, etc.) using `provider/model` identifiers.
+#
+# Quick start:
+#   1. Copy this file to <target-repo>/.sdlc/config.yaml (gitignored locally):
+#        cp .sdlc/examples/opencode.config.yaml /path/to/target-repo/.sdlc/config.yaml
+#   2. Authenticate provider(s) ONCE inside the isolated sandbox:
+#        pnpm staff auth --workspace /path/to/target-repo
+#      (or set provider secrets via `sbx secret set <provider>`)
+#   3. Optional: inspect configured models via `pnpm staff models` and set
+#      `provider/model` IDs per role below.
+
+version: "2"
+projectName: "<PROJECT_NAME>"
+defaultWorkflow: pm-arch-exec
+defaultAutonomy: risk-gated
+
+sandbox:
+  provider: sbx
+  sandboxName: sdlc-staff-workspace
+  sbxAgent: opencode
+  sbxKit: ""
+  networkPolicy: balanced
+  dockerImage: "sdlc-staff-agent:local"
+  strictReadOnlyGuard: true
+
+auth:
+  mode: opencode
+  apiProvider: openai-compatible
+  apiBaseUrl: ""
+  apiKeyEnvVar: OPENROUTER_API_KEY
+  sbxSecretName: openrouter
+
+# Leave model as "" to use OpenCode's default model, or set "provider/model" per role.
+agents:
+  product-manager:
+    id: product-manager
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  architect:
+    id: architect
+    model: ""
+    reasoningEffort: xhigh
+    maxTurns: 20
+    timeoutSeconds: 2400
+  planner:
+    id: planner
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  executor:
+    id: executor
+    model: ""
+    reasoningEffort: medium
+    maxTurns: 40
+    timeoutSeconds: 0
+  security-reviewer:
+    id: security-reviewer
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200
+  qa-reviewer:
+    id: qa-reviewer
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200

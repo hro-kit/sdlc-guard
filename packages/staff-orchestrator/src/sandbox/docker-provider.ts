@@ -4,6 +4,7 @@ import type {
   SandboxNameStrategy,
   StaffConfig,
 } from '@hro-kit/schemas';
+import { getInteractiveDockerAuthCommand } from '../drivers/harnesses.js';
 import {
   computeWorkspaceHash,
   resolveDockerAuthVolumeName,
@@ -126,7 +127,7 @@ export class DockerContainerProvider implements SandboxProvider {
     await this.ensureSandbox(workspaceRoot);
     const effectiveName = this.resolveSandboxName(workspaceRoot);
     const workspaceHash = computeWorkspaceHash(workspaceRoot, 8, this.platform);
-    const interactiveCmd = this.authMode === 'claude-code' ? 'claude' : 'sh';
+    const interactiveCmd = getInteractiveDockerAuthCommand(this.authMode);
     return this.runner.interactive(
       'docker',
       [

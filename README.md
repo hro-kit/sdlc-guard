@@ -243,9 +243,10 @@ Add these entries to your target repository's `.gitignore`:
 ### Basic Workflow
 
 ```bash
-# 1. Copy a provider config template from sdlc-guard into <target-repo>/.sdlc/config.yaml (gitignored)
+# 1. Copy a harness/provider config template from sdlc-guard into <target-repo>/.sdlc/config.yaml (gitignored)
 cp .sdlc/examples/claude-code.config.yaml /path/to/target-repo/.sdlc/config.yaml
-# Templates available: antigravity, claude-code, claude, codex, grok, gemini-api
+# Native CLI harnesses: antigravity, claude-code, codex-cli, gemini-cli, opencode, copilot-cli, cursor-cli
+# API gateway templates: claude, codex, grok, gemini-api
 
 # 2. Check sandbox health and configured agent models/timeouts
 pnpm staff doctor --workspace /path/to/target-repo
@@ -275,7 +276,7 @@ pnpm staff start --goal "..." --executor-timeout unlimited
 pnpm staff resume <run-id> --timeout 3600 --executor-timeout 0
 ```
 
-See [docs/staff-setup.md](./docs/staff-setup.md) for full Docker Sandbox (`sbx`) installation, Docker fallback, and authentication setup (Antigravity OAuth, native Claude Code CLI, or enterprise API gateway).
+See [docs/staff-setup.md](./docs/staff-setup.md) for full Docker Sandbox (`sbx`) installation, Docker fallback, and authentication setup (Antigravity, Claude Code, Codex CLI, Gemini CLI, OpenCode, Copilot CLI, Cursor CLI, or enterprise API gateway).
 
 ---
 
@@ -297,7 +298,7 @@ packages/
 docker/                Hardened container definition for Docker fallback mode
 docs/                  Setup and operational guides
 .sdlc/
-  examples/            Provider config templates (Antigravity, Claude Code CLI, Claude API, Codex, Grok, Gemini API)
+  examples/            Harness & provider config templates (Antigravity, Claude Code, Codex CLI, Gemini CLI, OpenCode, Copilot CLI, Cursor CLI, plus API gateways)
 ```
 
 ---

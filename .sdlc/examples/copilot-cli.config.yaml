@@ -1,0 +1,72 @@
+# Example SDLC Staff configuration: Native GitHub Copilot CLI (`copilot -p`)
+#
+# Runs `copilot -p` inside an isolated Docker Sandbox (`sbx`) microVM using the
+# built-in `copilot` sandbox agent and `--output-format json`.
+#
+# Quick start:
+#   1. Copy this file to <target-repo>/.sdlc/config.yaml (gitignored locally):
+#        cp .sdlc/examples/copilot-cli.config.yaml /path/to/target-repo/.sdlc/config.yaml
+#   2. Authenticate ONCE inside the isolated sandbox:
+#        pnpm staff auth --workspace /path/to/target-repo
+#      (or configure GH_TOKEN / GITHUB_TOKEN / `sbx secret set github`)
+#   3. Optional: replace "" below with specific Copilot model IDs.
+
+version: "2"
+projectName: "<PROJECT_NAME>"
+defaultWorkflow: pm-arch-exec
+defaultAutonomy: risk-gated
+
+sandbox:
+  provider: sbx
+  sandboxName: sdlc-staff-workspace
+  sbxAgent: copilot
+  sbxKit: ""
+  networkPolicy: balanced
+  dockerImage: "sdlc-staff-agent:local"
+  strictReadOnlyGuard: true
+
+auth:
+  mode: copilot-cli
+  apiProvider: openai
+  apiBaseUrl: ""
+  apiKeyEnvVar: GITHUB_TOKEN
+  sbxSecretName: github
+
+# Leave model as "" to use Copilot CLI's default model, or pin specific model IDs.
+agents:
+  product-manager:
+    id: product-manager
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  architect:
+    id: architect
+    model: ""
+    reasoningEffort: xhigh
+    maxTurns: 20
+    timeoutSeconds: 2400
+  planner:
+    id: planner
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1800
+  executor:
+    id: executor
+    model: ""
+    reasoningEffort: medium
+    maxTurns: 40
+    timeoutSeconds: 0
+  security-reviewer:
+    id: security-reviewer
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200
+  qa-reviewer:
+    id: qa-reviewer
+    model: ""
+    reasoningEffort: high
+    maxTurns: 15
+    timeoutSeconds: 1200

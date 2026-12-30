@@ -54,8 +54,13 @@ Personal staff configs (`.sdlc/config.yaml`, `.sdlc/staff.config.json`) are **gi
 
 | Template | Provider / Auth Mode | Secret / Env Var |
 | --- | --- | --- |
-| `.sdlc/examples/antigravity.config.yaml` | Antigravity (`antigravity-oauth`) | One-time `pnpm staff auth` OAuth login |
+| `.sdlc/examples/antigravity.config.yaml` | Native Google Antigravity CLI (`antigravity-oauth`) | One-time `pnpm staff auth` OAuth login |
 | `.sdlc/examples/claude-code.config.yaml` | Native Claude Code CLI (`claude-code`, `sbx` Claude microVM or Docker fallback) | One-time `pnpm staff auth` login, `sbx secret set anthropic`, or `ANTHROPIC_API_KEY` |
+| `.sdlc/examples/codex-cli.config.yaml` | Native OpenAI Codex CLI (`codex-cli`, `sbx` Codex microVM) | One-time `pnpm staff auth` login, `sbx secret set openai`, or `OPENAI_API_KEY` |
+| `.sdlc/examples/gemini-cli.config.yaml` | Native Google Gemini CLI (`gemini-cli`, `sbx` Gemini microVM) | One-time `pnpm staff auth` login, `sbx secret set google`, or `GEMINI_API_KEY` |
+| `.sdlc/examples/opencode.config.yaml` | Native OpenCode (`opencode`, `sbx` OpenCode microVM — 75+ providers) | One-time `pnpm staff auth` or provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, etc.) |
+| `.sdlc/examples/copilot-cli.config.yaml` | Native GitHub Copilot CLI (`copilot-cli`, `sbx` Copilot microVM) | One-time `pnpm staff auth` login or `GH_TOKEN` / `GITHUB_TOKEN` |
+| `.sdlc/examples/cursor-cli.config.yaml` | Native Cursor CLI (`cursor-cli`, `sbx` Cursor microVM) | One-time `pnpm staff auth` login or `CURSOR_API_KEY` |
 | `.sdlc/examples/claude.config.yaml` | Anthropic / Claude (`api-gateway`, `anthropic`) | `sbx secret set anthropic` / `ANTHROPIC_API_KEY` |
 | `.sdlc/examples/codex.config.yaml` | OpenAI / Codex (`api-gateway`, `openai`) | `sbx secret set openai` / `OPENAI_API_KEY` |
 | `.sdlc/examples/grok.config.yaml` | xAI / Grok (`api-gateway`, `openai-compatible` → `https://api.x.ai/v1`) | `sbx secret set xai` / `XAI_API_KEY` |
@@ -64,10 +69,10 @@ Personal staff configs (`.sdlc/config.yaml`, `.sdlc/staff.config.json`) are **gi
 Copy the template that matches your provider to `.sdlc/config.yaml` and adjust model aliases or `<..._MODEL>` placeholders as needed:
 
 ```powershell
-Copy-Item .sdlc/examples/claude-code.config.yaml .sdlc/config.yaml
+Copy-Item .sdlc/examples/codex-cli.config.yaml .sdlc/config.yaml
 ```
 
-*(Note: Antigravity (`agy`) and Claude Code (`claude`) run via first-class native CLI drivers inside the sandbox; OpenAI/Codex, Grok, Gemini API, and Anthropic Messages API run through the sandboxed `api-gateway` worker.)*
+*(Note: Antigravity, Claude Code, Codex CLI, Gemini CLI, OpenCode, Copilot CLI, and Cursor CLI run via first-class native CLI drivers inside the sandbox; direct REST APIs and xAI/Grok or corporate gateways run through the sandboxed `api-gateway` worker.)*
 
 ---
 
@@ -110,7 +115,18 @@ Run the native `claude` CLI directly inside an isolated sandbox with structured 
    Set `sandbox.provider: docker` in `.sdlc/config.yaml`, then run `pnpm staff auth` once to sign in inside the container (credentials persist in the shared `${sandboxName}-home` Docker volume mounted at `/home/agent`), or export `ANTHROPIC_API_KEY` in your shell.
 4. Configure per-role models in `.sdlc/config.yaml` using Claude Code aliases (`opus`, `sonnet`, `haiku`), `""` for default, or full Anthropic model IDs (`pnpm staff models` prints available options).
 
-### Mode C: Single API Key / Unified LLM Gateway (`api-gateway`)
+### Mode C: Other Native CLI Harnesses (`codex-cli`, `gemini-cli`, `opencode`, `copilot-cli`, `cursor-cli`)
+Run OpenAI Codex (`codex exec`), Google Gemini CLI (`gemini -p`), OpenCode (`opencode run`), GitHub Copilot CLI (`copilot -p`), or Cursor CLI (`cursor-agent -p`) directly inside their built-in `sbx` microVM (`sbxAgent` is inferred automatically from `auth.mode`):
+
+1. Copy the matching starter config from `.sdlc/examples/` (for example, `codex-cli.config.yaml` or `opencode.config.yaml`) to `.sdlc/config.yaml`.
+2. Authenticate **once** inside the isolated sandbox:
+   ```powershell
+   pnpm staff auth
+   ```
+   *(Or configure a host proxy secret via `sbx secret set <provider>` / environment variable.)*
+3. Inspect model guidance via `pnpm staff models` and optionally pin per-role models in `.sdlc/config.yaml`.
+
+### Mode D: Single API Key / Unified LLM Gateway (`api-gateway`)
 For Anthropic/Claude, OpenAI/Codex, xAI/Grok, Gemini API, or a single corporate OAuth/OIDC LLM Gateway (LiteLLM, OpenRouter, Vertex/Bedrock gateway):
 1. Start from one of the `api-gateway` templates in `.sdlc/examples/` and copy it to `.sdlc/config.yaml`, replacing the `<..._MODEL>` placeholders with current model IDs.
    Supported `apiProvider` values: `"gemini"`, `"anthropic"`, `"openai"`, `"openai-compatible"` (for xAI Grok or a corporate gateway endpoint via `apiBaseUrl`).

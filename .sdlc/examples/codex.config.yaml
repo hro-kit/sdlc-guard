@@ -1,7 +1,9 @@
 # Example SDLC Staff configuration: OpenAI / Codex (API Gateway)
 #
 # Note: Runs through the sandboxed `api-gateway` worker using OpenAI's
-# Chat Completions API (no native Codex CLI OAuth driver is bundled yet).
+# Chat Completions API. If you want the native OpenAI Codex CLI (`codex exec`)
+# with ChatGPT OAuth or `sbx` built-in `codex` microVM support, use
+# `.sdlc/examples/codex-cli.config.yaml` instead.
 #
 # Quick start:
 #   1. Copy this file to .sdlc/config.yaml (gitignored locally):

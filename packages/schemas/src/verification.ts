@@ -125,11 +125,25 @@ export type SandboxNameStrategy = z.infer<typeof SandboxNameStrategySchema>;
 export const AuthModeSchema = z.enum([
   'antigravity-oauth',
   'claude-code',
+  'codex-cli',
+  'gemini-cli',
+  'opencode',
+  'copilot-cli',
+  'cursor-cli',
   'api-gateway',
 ]);
 export type AuthMode = z.infer<typeof AuthModeSchema>;
 
-export const SbxAgentSchema = z.enum(['antigravity', 'claude']);
+export const SbxAgentSchema = z.enum([
+  'antigravity',
+  'claude',
+  'codex',
+  'gemini',
+  'opencode',
+  'copilot',
+  'cursor',
+  'shell',
+]);
 export type SbxAgent = z.infer<typeof SbxAgentSchema>;
 
 export const StaffConfigSchema = z.object({

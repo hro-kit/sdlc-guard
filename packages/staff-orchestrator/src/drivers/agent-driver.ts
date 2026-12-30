@@ -370,7 +370,10 @@ export class AgentRuntimeAdapter implements AgentDriver {
   ) {
     this.id = id ?? runtime.mode;
     this.nativelyLoadsWorkspaceInstructions =
-      runtime.mode === 'antigravity-oauth' || runtime.mode === 'claude-code';
+      runtime.mode === 'antigravity-oauth' ||
+      runtime.mode === 'claude-code' ||
+      runtime.mode === 'codex-cli' ||
+      runtime.mode === 'opencode';
   }
 
   async invoke(request: AgentInvokeRequest): Promise<AgentInvokeResult> {
